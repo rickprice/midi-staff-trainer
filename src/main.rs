@@ -6,7 +6,18 @@ mod song;
 mod staff;
 mod state;
 
+use clap::Parser;
+
+/// Interactive MIDI keyboard to musical staff trainer. Run with no arguments to launch the GUI.
+#[derive(Parser)]
+#[command(version)]
+struct Args {}
+
 fn main() -> eframe::Result {
+    // No actual flags -- this just gets --version/--help for free, and
+    // exits immediately on either rather than launching the GUI.
+    Args::parse();
+
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MIDI Staff Trainer")
