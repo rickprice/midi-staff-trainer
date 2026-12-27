@@ -3,56 +3,79 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  outputs = { self, nixpkgs }:
+  outputs =
+    { self, nixpkgs }:
     let
-      supportedSystems = [ "x86_64-linux" "aarch64-linux" ];
+      supportedSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
       pkgsFor = system: nixpkgs.legacyPackages.${system};
-    in {
-      packages = forAllSystems (system: {
-        midi-staff-trainer = (pkgsFor system).rustPlatform.buildRustPackage {
-          pname = "midi-staff-trainer";
-          version = "0.3.0";
-          src = ./.;
-          cargoLock.lockFile = ./Cargo.lock;
-          nativeBuildInputs = with (pkgsFor system); [ pkg-config ];
-          buildInputs = with (pkgsFor system); [
-            alsa-lib
-            libxkbcommon
-            wayland
-            libGL
-            libx11
-            libxcursor
-            libxrandr
-            libxi
-          ];
-        };
-        default = self.packages.${system}.midi-staff-trainer;
-      });
 
-      devShells = forAllSystems (system:
-        let pkgs = pkgsFor system; in {
+      # Single source of truth for the version: Cargo.toml.
+      cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+
+      # winit/eframe dlopen these at runtime rather than linking them, so
+      # they must be findable at run time (rpath for the package,
+      # LD_LIBRARY_PATH for the dev shell), not just at build time.
+      runtimeLibsFor =
+        pkgs: with pkgs; [
+          libGL
+          libxkbcommon
+          wayland
+          libx11
+          libxcursor
+          libxrandr
+          libxi
+        ];
+    in
+    {
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+          runtimeLibs = runtimeLibsFor pkgs;
+        in
+        {
+          midi-staff-trainer = pkgs.rustPlatform.buildRustPackage {
+            pname = cargoToml.package.name;
+            inherit (cargoToml.package) version;
+            src = ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.alsa-lib ] ++ runtimeLibs;
+            postFixup = ''
+              patchelf --add-rpath ${pkgs.lib.makeLibraryPath runtimeLibs} \
+                $out/bin/midi-staff-trainer
+            '';
+            meta = {
+              description = cargoToml.package.description;
+              license = pkgs.lib.licenses.bsd3;
+              mainProgram = "midi-staff-trainer";
+            };
+          };
+          default = self.packages.${system}.midi-staff-trainer;
+        }
+      );
+
+      devShells = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+          runtimeLibs = runtimeLibsFor pkgs;
+        in
+        {
           default = pkgs.mkShell {
-            nativeBuildInputs = with pkgs; [ rustc cargo clippy rustfmt pkg-config ];
-            buildInputs = with pkgs; [
-              alsa-lib
-              libxkbcommon
-              wayland
-              libGL
-              libx11
-              libxcursor
-              libxrandr
-              libxi
+            nativeBuildInputs = with pkgs; [
+              rustc
+              cargo
+              clippy
+              rustfmt
+              pkg-config
             ];
-            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
-              pkgs.libGL
-              pkgs.wayland
-              pkgs.libxkbcommon
-              pkgs.libx11
-              pkgs.libxcursor
-              pkgs.libxrandr
-              pkgs.libxi
-            ];
+            buildInputs = [ pkgs.alsa-lib ] ++ runtimeLibs;
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
           };
         }
       );
