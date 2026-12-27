@@ -11,6 +11,14 @@ use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
 const CORRECT_DISPLAY_MS: u64 = 900;
+/// How long the keyboard flashes the key that was just played.
+const KEY_FLASH_MS: u64 = 500;
+/// How long a wrongly played note stays drawn on the staff next to the expected one.
+const WRONG_DISPLAY_MS: u64 = 1500;
+
+const GOLD: Color32 = Color32::from_rgb(212, 175, 55);
+const GREEN: Color32 = Color32::from_rgb(50, 180, 80);
+const RED: Color32 = Color32::from_rgb(210, 60, 60);
 
 enum AppMode {
     Playing,
@@ -320,6 +328,7 @@ impl TrainerApp {
         let note_r = line_spacing * 0.45;
         let ledger_hw = note_r * 2.2;
         let ledger_stroke = Stroke::new(1.5_f32, staff_color);
+        let wrong_note = wrong_flash_note(self.last_key_result, Instant::now()).map(Note::new);
 
         for (i, note) in self.page.iter().take(page_size).enumerate() {
             let note_x = notes_start_x + i as f32 * note_spacing;
@@ -329,33 +338,58 @@ impl TrainerApp {
             };
             let note_y = staff_bottom_y - (pos - 2) as f32 * (line_spacing / 2.0);
 
+            let is_current = i == self.page_cursor;
+            // While a wrong note is being shown, the expected note turns green
+            // ("this is what you should have played") and the played note is
+            // drawn beside it in red.
+            let wrong_ghost = if is_current { wrong_note } else { None };
             let note_color = match i.cmp(&self.page_cursor) {
                 Ordering::Less => Color32::from_gray(80),
                 Ordering::Equal => match self.feedback {
-                    Feedback::Correct(_) => Color32::from_rgb(50, 180, 80),
-                    Feedback::Wrong { .. } => Color32::from_rgb(210, 60, 60),
-                    Feedback::Waiting | Feedback::OutOfRange(_) => Color32::from_rgb(212, 175, 55),
+                    Feedback::Correct(_) => GREEN,
+                    Feedback::Wrong { .. } if wrong_ghost.is_some() => GREEN,
+                    Feedback::Wrong { .. } => RED,
+                    Feedback::Waiting | Feedback::OutOfRange(_) => GOLD,
                 },
                 Ordering::Greater => Color32::from_gray(155),
             };
 
-            // Ledger lines below the note's staff
-            let mut ly = staff_bottom_y + line_spacing;
-            while ly <= note_y + 0.5 {
-                painter.line_segment(
-                    [Pos2::new(note_x - ledger_hw, ly), Pos2::new(note_x + ledger_hw, ly)],
-                    ledger_stroke,
+            draw_ledger_lines(painter, note_x, ledger_hw, note_y, staff_top_y, staff_bottom_y, line_spacing, ledger_stroke);
+
+            if let Some(got) = wrong_ghost {
+                let (g_top, g_bottom, g_pos) = match got.clef() {
+                    Clef::Treble => (treble_top_y, treble_bottom_y, got.staff_position()),
+                    Clef::Bass => (bass_top_y, bass_bottom_y, got.bass_staff_position()),
+                };
+                let g_y = g_bottom - (g_pos - 2) as f32 * (line_spacing / 2.0);
+                // Offset to the right so the two heads never overlap, even a
+                // second apart.
+                let g_x = note_x + note_r * 2.8;
+                draw_ledger_lines(painter, g_x, ledger_hw, g_y, g_top, g_bottom, line_spacing, Stroke::new(1.5_f32, RED));
+                if got.is_accidental() {
+                    painter.text(
+                        Pos2::new(g_x + note_r * 2.2, g_y),
+                        egui::Align2::CENTER_CENTER,
+                        "♯",
+                        FontId::proportional(line_spacing * 1.3),
+                        RED,
+                    );
+                }
+                painter.circle_filled(Pos2::new(g_x, g_y), note_r, RED);
+                // Cross through the head to mark it as incorrect.
+                let d = note_r * 1.5;
+                let cross = Stroke::new(2.0_f32, Color32::from_gray(25));
+                painter.line_segment([Pos2::new(g_x - d, g_y - d), Pos2::new(g_x + d, g_y + d)], cross);
+                painter.line_segment([Pos2::new(g_x - d, g_y + d), Pos2::new(g_x + d, g_y - d)], cross);
+                // Name label, placed on the side away from the expected note.
+                let label_dy = if g_y <= note_y { -line_spacing * 1.4 } else { line_spacing * 1.4 };
+                painter.text(
+                    Pos2::new(g_x + note_r, g_y + label_dy),
+                    egui::Align2::LEFT_CENTER,
+                    got.to_string(),
+                    FontId::proportional(line_spacing * 1.0),
+                    RED,
                 );
-                ly += line_spacing;
-            }
-            // Ledger lines above the note's staff
-            let mut ly = staff_top_y - line_spacing;
-            while ly >= note_y - 0.5 {
-                painter.line_segment(
-                    [Pos2::new(note_x - ledger_hw, ly), Pos2::new(note_x + ledger_hw, ly)],
-                    ledger_stroke,
-                );
-                ly -= line_spacing;
             }
 
             if note.is_accidental() {
@@ -435,7 +469,7 @@ impl TrainerApp {
         // Training range — None means all keys shown equally (MIDI file mode).
         let range: Option<(u8, u8)> = self.song.as_random().map(|r| (r.active_low, r.active_high));
         let flash: Option<(u8, bool)> = self.last_key_result.and_then(|(m, ok, when)| {
-            (when.elapsed() < Duration::from_millis(500)).then_some((m, ok))
+            (when.elapsed() < Duration::from_millis(KEY_FLASH_MS)).then_some((m, ok))
         });
         let expected = self.current_note.midi;
 
@@ -515,12 +549,46 @@ fn piano_key_center_x(midi: u8, white_width: f32) -> f32 {
     }
 }
 
+/// The MIDI note of a wrong key press that should still be drawn on the staff,
+/// if one happened within the last [`WRONG_DISPLAY_MS`].
+fn wrong_flash_note(last_key_result: Option<(u8, bool, Instant)>, now: Instant) -> Option<u8> {
+    last_key_result.and_then(|(midi, correct, when)| {
+        (!correct && now.saturating_duration_since(when) < Duration::from_millis(WRONG_DISPLAY_MS))
+            .then_some(midi)
+    })
+}
+
+/// Draws ledger lines for a note head at (`x`, `note_y`) lying above or below
+/// the staff bounded by `staff_top_y`/`staff_bottom_y`.
+#[allow(clippy::too_many_arguments)]
+fn draw_ledger_lines(
+    painter: &Painter,
+    x: f32,
+    half_width: f32,
+    note_y: f32,
+    staff_top_y: f32,
+    staff_bottom_y: f32,
+    line_spacing: f32,
+    stroke: Stroke,
+) {
+    let mut ly = staff_bottom_y + line_spacing;
+    while ly <= note_y + 0.5 {
+        painter.line_segment([Pos2::new(x - half_width, ly), Pos2::new(x + half_width, ly)], stroke);
+        ly += line_spacing;
+    }
+    let mut ly = staff_top_y - line_spacing;
+    while ly >= note_y - 0.5 {
+        painter.line_segment([Pos2::new(x - half_width, ly), Pos2::new(x + half_width, ly)], stroke);
+        ly -= line_spacing;
+    }
+}
+
 fn piano_key_color(midi: u8, expected: u8, flash: Option<(u8, bool)>, base: Color32) -> Color32 {
     if let Some((flash_midi, correct)) = flash
         && flash_midi == midi {
-        return if correct { Color32::from_rgb(50, 180, 80) } else { Color32::from_rgb(210, 60, 60) };
+        return if correct { GREEN } else { RED };
     }
-    if midi == expected { Color32::from_rgb(212, 175, 55) } else { base }
+    if midi == expected { GOLD } else { base }
 }
 
 fn draw_treble_clef(painter: &Painter, x0: f32, cy: f32, s: f32, color: Color32) {
@@ -605,14 +673,19 @@ impl eframe::App for TrainerApp {
             }
         }
 
-        // Only schedule a flash repaint on the wrong-note path; on the correct path
+        // Only schedule flash repaints on the wrong-note path; on the correct path
         // the correct_at timer (900ms) already ensures a repaint before 500ms expires.
+        // Two deadlines: the keyboard key flash ends first, then the wrong note
+        // drawn on the staff disappears.
         if self.correct_at.is_none()
             && let Some((_, _, when)) = self.last_key_result {
-            let flash_dur = Duration::from_millis(500);
             let elapsed = when.elapsed();
-            if elapsed < flash_dur {
-                ctx.request_repaint_after(flash_dur.saturating_sub(elapsed));
+            let next_deadline = [KEY_FLASH_MS, WRONG_DISPLAY_MS]
+                .into_iter()
+                .map(Duration::from_millis)
+                .find(|&d| elapsed < d);
+            if let Some(d) = next_deadline {
+                ctx.request_repaint_after(d.saturating_sub(elapsed));
             }
         }
 
@@ -1071,9 +1144,32 @@ mod tests {
     // ── piano_key_color ───────────────────────────────────────────────────────
 
     const BASE: Color32 = Color32::from_gray(245);
-    const GOLD: Color32 = Color32::from_rgb(212, 175, 55);
-    const GREEN: Color32 = Color32::from_rgb(50, 180, 80);
-    const RED: Color32 = Color32::from_rgb(210, 60, 60);
+
+    // ── wrong_flash_note ──────────────────────────────────────────────────────
+
+    #[test]
+    fn wrong_flash_note_none_without_key_press() {
+        assert_eq!(wrong_flash_note(None, Instant::now()), None);
+    }
+
+    #[test]
+    fn wrong_flash_note_shows_recent_wrong_press() {
+        let t = Instant::now();
+        assert_eq!(wrong_flash_note(Some((62, false, t)), t + Duration::from_millis(100)), Some(62));
+    }
+
+    #[test]
+    fn wrong_flash_note_ignores_correct_press() {
+        let t = Instant::now();
+        assert_eq!(wrong_flash_note(Some((60, true, t)), t), None);
+    }
+
+    #[test]
+    fn wrong_flash_note_expires() {
+        let t = Instant::now();
+        let later = t + Duration::from_millis(WRONG_DISPLAY_MS);
+        assert_eq!(wrong_flash_note(Some((62, false, t)), later), None);
+    }
 
     #[test]
     fn non_expected_key_with_no_flash_returns_base() {
