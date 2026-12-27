@@ -62,7 +62,7 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 - A MIDI keyboard connected via USB or hardware MIDI
 - [Nix](https://nixos.org/) (recommended) or a Rust toolchain with the system libraries below
 
-System libraries required (all provided automatically by `nix develop`):
+System libraries required (all provided automatically by `nix develop` / `nix run`):
 
 | Library | Purpose |
 |---------|---------|
@@ -75,10 +75,20 @@ System libraries required (all provided automatically by `nix develop`):
 
 ### With Nix (recommended)
 
+Run the app directly:
+
+```sh
+nix run
+```
+
+Or enter the development shell and build with Cargo:
+
 ```sh
 nix develop
 cargo run --release
 ```
+
+With [direnv](https://direnv.net/), run `direnv allow` once and the development shell loads automatically whenever you `cd` into the project.
 
 ### Without Nix
 
