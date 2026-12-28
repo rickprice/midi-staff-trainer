@@ -106,6 +106,23 @@ impl Scheduler {
         counts
     }
 
+    /// `(MIDI number, box level)` of every tracked note, lowest first.
+    pub fn boxes(&self) -> Vec<(u8, u8)> {
+        let mut boxes: Vec<_> = self.states.iter().map(|(&m, s)| (m, s.box_level)).collect();
+        boxes.sort_unstable();
+        boxes
+    }
+
+    /// Puts notes back in the boxes they were in.  Notes that are not tracked
+    /// are left out.
+    pub fn restore_boxes(&mut self, boxes: &[(u8, u8)]) {
+        for (midi, level) in boxes {
+            if let Some(state) = self.states.get_mut(midi) {
+                state.box_level = (*level).min(4);
+            }
+        }
+    }
+
     /// Box level for a specific MIDI note number (0 if not tracked).
     pub fn note_box(&self, midi: u8) -> u8 {
         self.states.get(&midi).map_or(0, |s| s.box_level)

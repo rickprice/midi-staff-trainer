@@ -1,4 +1,5 @@
 use crate::staff::Note;
+use crate::state::PracticeState;
 use std::ops::Range;
 use std::time::Instant;
 
@@ -116,6 +117,41 @@ impl Practice {
             timed_step: None,
             last_played: None,
         })
+    }
+
+    /// The current stage, for continuing in a later run of the program.
+    pub fn state(&self) -> PracticeState {
+        PracticeState {
+            group: self.group,
+            first: self.first,
+            timed_step: self.timed_step,
+            complete: self.complete,
+        }
+    }
+
+    /// Goes to the start of a saved stage.  A stage that this piece does not
+    /// have, because the piece has changed, is ignored.
+    pub fn restore(&mut self, state: &PracticeState) {
+        match state.timed_step {
+            Some(step) if step < TIMED_STEPS.len() => {
+                self.go_to_timed(step);
+                if state.complete && !self.has_next_stage() {
+                    self.pos = self.notes.len();
+                    self.complete = true;
+                }
+            }
+            None if state.group > 0
+                && state.group <= self.bars.len()
+                && state.first <= self.bars.len() - state.group =>
+            {
+                self.go_to(state.group, state.first);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
     }
 
     fn stage_notes(&self) -> Range<usize> {
@@ -441,6 +477,44 @@ mod tests {
         for expected in (1..=13).rev() {
             p.previous_stage();
             assert_eq!(p.stage().0, expected);
+        }
+    }
+
+    #[test]
+    fn every_stage_can_be_restored() {
+        let notes = [(60, 0), (62, 1), (64, 1), (65, 2)];
+        let mut p = practice(&notes);
+        loop {
+            let mut restored = practice(&notes);
+            restored.restore(&p.state());
+            assert_eq!(restored.stage(), p.stage());
+            assert_eq!(restored.is_complete(), p.is_complete());
+            assert_eq!(restored.progress(), p.progress());
+            assert_eq!(midis(&restored), midis(&p));
+            if p.is_complete() {
+                break;
+            }
+            play_stage(&mut p);
+        }
+    }
+
+    #[test]
+    fn a_stage_the_piece_does_not_have_is_not_restored() {
+        for (group, first, timed_step) in [
+            (0, 0, None),
+            (3, 0, None),
+            (1, 2, None),
+            (usize::MAX, usize::MAX, None),
+            (2, 0, Some(8)),
+        ] {
+            let mut p = practice(&[(60, 0), (62, 1)]);
+            p.restore(&PracticeState {
+                group,
+                first,
+                timed_step,
+                complete: true,
+            });
+            assert_eq!((p.stage().0, p.is_complete()), (1, false));
         }
     }
 

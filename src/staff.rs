@@ -291,7 +291,11 @@ mod tests {
     fn near_staff_spans_e2_to_a5() {
         for midi in 0u8..=127 {
             // E2 = 40, A5 = 81; A#5 = 82 is drawn at A5's position.
-            assert_eq!(Note::new(midi).is_near_staff(), (40..=82).contains(&midi), "MIDI {midi}");
+            assert_eq!(
+                Note::new(midi).is_near_staff(),
+                (40..=82).contains(&midi),
+                "MIDI {midi}"
+            );
         }
     }
 
