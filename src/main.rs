@@ -1,10 +1,12 @@
 mod app;
 mod config;
 mod midi;
+mod practice;
 mod scheduler;
 mod song;
 mod staff;
 mod state;
+mod tempo;
 
 use clap::Parser;
 

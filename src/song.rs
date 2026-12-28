@@ -16,6 +16,20 @@ fn quantize_beats(raw: f32) -> f32 {
 
 const LOOKAHEAD: usize = 16;
 
+/// Length and full-speed tempo of a random piece to practise.
+const RANDOM_PIECE_BARS: usize = 4;
+const RANDOM_PIECE_BPM: f32 = 80.0;
+
+/// Tempo of a MIDI file that does not declare one, as laid down by the standard.
+const DEFAULT_BPM: f32 = 120.0;
+
+/// Places the quarter note `note` at `index` in a random session.
+fn place_random(note: Note, index: usize, beats_per_measure: u8) -> Note {
+    #[allow(clippy::cast_precision_loss)]
+    let start = index as f32;
+    Note { bar: index / usize::from(beats_per_measure), onset: index, start, ..note }
+}
+
 // ── RandomSong ───────────────────────────────────────────────────────────────
 
 /// A virtual "song" backed by the Leitner scheduler.
@@ -61,7 +75,19 @@ impl RandomSong {
 
     /// Up to `count` upcoming notes starting from the current position.
     pub fn peek(&self, count: usize) -> Vec<Note> {
-        self.queue.iter().take(count).copied().collect()
+        self.queue
+            .iter()
+            .take(count)
+            .enumerate()
+            .map(|(i, &note)| place_random(note, self.index + i, self.beats_per_measure))
+            .collect()
+    }
+
+    /// Draws a new fixed piece, leaving the endless session where it is.
+    fn new_piece(&mut self) -> Vec<Note> {
+        (0..RANDOM_PIECE_BARS * usize::from(self.beats_per_measure))
+            .map(|i| place_random(self.scheduler.pick_next(), i, self.beats_per_measure))
+            .collect()
     }
 
     pub fn in_range(&self, midi: u8) -> bool {
@@ -96,18 +122,58 @@ impl RandomSong {
 
 // ── MidiFileSong ─────────────────────────────────────────────────────────────
 
+/// Converts ticks to bar numbers, following time signature changes.
+struct BarMap {
+    /// `(first tick, number of the bar starting there, ticks per bar)`.
+    sections: Vec<(u64, u64, u64)>,
+}
+
+impl BarMap {
+    /// `signatures` holds `(tick, numerator, log2 of the denominator)`.
+    fn new(mut signatures: Vec<(u64, u8, u8)>, ticks_per_beat: u64) -> Self {
+        signatures.sort_by_key(|s| s.0);
+        // 4/4 applies until the first declared signature.
+        let mut sections = vec![(0, 0, ticks_per_beat * 4)];
+        for (tick, num, denom) in signatures {
+            let (start, bar, len) = sections[sections.len() - 1];
+            // A signature always begins a new bar, even if it cuts one short.
+            let bar = bar + (tick - start).div_ceil(len);
+            let len = ((ticks_per_beat * 4 * u64::from(num)) >> denom.min(7)).max(1);
+            sections.push((tick, bar, len));
+        }
+        Self { sections }
+    }
+
+    fn bar_at(&self, tick: u64) -> usize {
+        let i = self.sections.partition_point(|s| s.0 <= tick) - 1;
+        let (start, bar, len) = self.sections[i];
+        usize::try_from(bar + (tick - start) / len).unwrap_or(usize::MAX)
+    }
+}
+
 pub struct MidiFileSong {
     pub filename: String,
-    notes: Vec<(u8, f32)>, // (midi, beats)
+    notes: Vec<Note>,
     pub index: usize,
     pub beats_per_measure: u8,
     pub beat_unit: u8,
+    pub bpm: f32,
 }
 
 impl MidiFileSong {
     pub fn load(path: &Path) -> Result<Self, String> {
         let data = std::fs::read(path).map_err(|e| format!("Cannot read file: {e}"))?;
-        let smf = midly::Smf::parse(&data).map_err(|e| format!("Invalid MIDI file: {e}"))?;
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("unknown.mid")
+            .to_string();
+        Self::parse(&data, filename)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn parse(data: &[u8], filename: String) -> Result<Self, String> {
+        let smf = midly::Smf::parse(data).map_err(|e| format!("Invalid MIDI file: {e}"))?;
 
         // Ticks-per-beat from header (used to convert tick durations to beats).
         let ticks_per_beat = match smf.header.timing {
@@ -115,20 +181,33 @@ impl MidiFileSong {
             midly::Timing::Timecode(_, _) => 480.0,
         };
 
-        // Extract time signature from the first meta event that declares one.
-        let mut beats_per_measure = 4u8;
-        let mut beat_unit = 4u8;
-        'ts: for track in &smf.tracks {
+        // Time signatures and tempos may sit on any track.
+        let mut signatures: Vec<(u64, u8, u8)> = Vec::new();
+        let mut tempos: Vec<(u64, u32)> = Vec::new(); // (tick, µs per quarter note)
+        for track in &smf.tracks {
+            let mut tick: u64 = 0;
             for event in track {
-                if let midly::TrackEventKind::Meta(
-                    midly::MetaMessage::TimeSignature(num, denom, _, _)
-                ) = event.kind {
-                    beats_per_measure = num;
-                    beat_unit = 1u8 << denom.min(7);
-                    break 'ts;
+                tick += u64::from(event.delta.as_int());
+                match event.kind {
+                    midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(num, denom, _, _)) => {
+                        signatures.push((tick, num, denom));
+                    }
+                    midly::TrackEventKind::Meta(midly::MetaMessage::Tempo(us)) => {
+                        tempos.push((tick, us.as_int()));
+                    }
+                    _ => {}
                 }
             }
         }
+        // The staff and the tempo goal use the first one declared.
+        let (beats_per_measure, beat_unit) = signatures
+            .iter()
+            .min_by_key(|s| s.0)
+            .map_or((4, 4), |&(_, num, denom)| (num, 1u8 << denom.min(7)));
+        let bpm = tempos
+            .iter()
+            .min_by_key(|t| t.0)
+            .map_or(DEFAULT_BPM, |&(_, us)| 60_000_000.0 / us.max(1) as f32);
 
         // Extract notes with durations. For each NoteOn, find its matching NoteOff
         // (or NoteOn with vel=0) to compute the tick duration, then quantize to beats.
@@ -146,8 +225,7 @@ impl MidiFileSong {
                         if vel.as_int() > 0 {
                             active.insert(k, tick);
                         } else if let Some(on_tick) = active.remove(&k) {
-                            #[allow(clippy::cast_precision_loss)]
-                        let beats = quantize_beats((tick - on_tick) as f32 / ticks_per_beat);
+                            let beats = quantize_beats((tick - on_tick) as f32 / ticks_per_beat);
                             timed.push((on_tick, k, beats));
                         }
                     }
@@ -156,8 +234,7 @@ impl MidiFileSong {
                     } => {
                         let k = key.as_int();
                         if let Some(on_tick) = active.remove(&k) {
-                            #[allow(clippy::cast_precision_loss)]
-                        let beats = quantize_beats((tick - on_tick) as f32 / ticks_per_beat);
+                            let beats = quantize_beats((tick - on_tick) as f32 / ticks_per_beat);
                             timed.push((on_tick, k, beats));
                         }
                     }
@@ -175,15 +252,30 @@ impl MidiFileSong {
         }
 
         timed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        let notes: Vec<(u8, f32)> = timed.into_iter().map(|(_, midi, beats)| (midi, beats)).collect();
 
-        let filename = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown.mid")
-            .to_string();
+        // Recorded chords are rarely struck on exactly the same tick, so notes
+        // less than a 64th note apart count as one chord.
+        let tolerance = ticks_per_beat as u64 / 16;
+        let bars = BarMap::new(signatures, (ticks_per_beat as u64).max(1));
+        let mut notes: Vec<Note> = Vec::with_capacity(timed.len());
+        let mut chord_tick = timed[0].0;
+        let mut onset = 0;
+        for (tick, midi, beats) in timed {
+            if tick > chord_tick + tolerance {
+                chord_tick = tick;
+                onset += 1;
+            }
+            notes.push(Note {
+                midi,
+                beats,
+                // A note struck slightly ahead of a bar line belongs after it.
+                bar: bars.bar_at(chord_tick + tolerance),
+                onset,
+                start: chord_tick as f32 / ticks_per_beat,
+            });
+        }
 
-        Ok(Self { filename, notes, index: 0, beats_per_measure, beat_unit })
+        Ok(Self { filename, notes, index: 0, beats_per_measure, beat_unit, bpm })
     }
 
     pub fn advance(&mut self) {
@@ -205,7 +297,7 @@ impl MidiFileSong {
         self.notes[self.index..]
             .iter()
             .take(count)
-            .map(|&(midi, beats)| Note::with_beats(midi, beats))
+            .copied()
             .collect()
     }
 
@@ -253,6 +345,15 @@ impl Song {
         match self {
             Song::Random(r) => r.peek(count),
             Song::MidiFile(f) => f.peek(count),
+        }
+    }
+
+    /// The notes of a whole piece and its full-speed tempo, for practising it in
+    /// stages.  A random session has no end, so it supplies a new short piece.
+    pub fn practice_piece(&mut self) -> (Vec<Note>, f32) {
+        match self {
+            Song::Random(r) => (r.new_piece(), RANDOM_PIECE_BPM),
+            Song::MidiFile(f) => (f.notes.clone(), f.bpm),
         }
     }
 
@@ -310,8 +411,108 @@ mod tests {
 
     // Test module is a child of song.rs so it can access private struct fields directly.
     fn make_midi_song(notes: Vec<u8>) -> MidiFileSong {
-        let notes = notes.into_iter().map(|m| (m, 1.0_f32)).collect();
-        MidiFileSong { filename: "test.mid".to_string(), notes, index: 0, beats_per_measure: 4, beat_unit: 4 }
+        let notes = notes.into_iter().map(Note::new).collect();
+        MidiFileSong { filename: "test.mid".to_string(), notes, index: 0, beats_per_measure: 4, beat_unit: 4, bpm: 120.0 }
+    }
+
+    /// Parses a single-track file with 96 ticks per quarter note.
+    /// `notes` holds `(tick, midi, length in ticks)`.
+    fn parse_file(metas: &[(u32, midly::MetaMessage<'static>)], notes: &[(u32, u8, u32)]) -> MidiFileSong {
+        use midly::{MidiMessage, TrackEvent, TrackEventKind};
+        let mut events: Vec<(u32, TrackEventKind)> =
+            metas.iter().map(|&(tick, meta)| (tick, TrackEventKind::Meta(meta))).collect();
+        for &(tick, midi, len) in notes {
+            for (tick, vel) in [(tick, 80), (tick + len, 0)] {
+                let message = MidiMessage::NoteOn { key: midi.into(), vel: vel.into() };
+                events.push((tick, TrackEventKind::Midi { channel: 0.into(), message }));
+            }
+        }
+        events.sort_by_key(|e| e.0);
+        let mut last = 0;
+        let mut track: Vec<TrackEvent> = events
+            .into_iter()
+            .map(|(tick, kind)| {
+                let delta = (tick - last).into();
+                last = tick;
+                TrackEvent { delta, kind }
+            })
+            .collect();
+        track.push(TrackEvent { delta: 0.into(), kind: TrackEventKind::Meta(midly::MetaMessage::EndOfTrack) });
+        let mut smf = midly::Smf::new(midly::Header::new(
+            midly::Format::SingleTrack,
+            midly::Timing::Metrical(96.into()),
+        ));
+        smf.tracks.push(track);
+        let mut data = Vec::new();
+        smf.write(&mut data).unwrap();
+        MidiFileSong::parse(&data, "test.mid".to_string()).unwrap()
+    }
+
+    fn bars(song: &MidiFileSong) -> Vec<usize> {
+        song.notes.iter().map(|n| n.bar).collect()
+    }
+
+    // ── Bars, chords and tempo ───────────────────────────────────────────────────
+
+    #[test]
+    fn midi_file_bars_count_rests_and_chords_correctly() {
+        // A chord, then a rest until the last beat, then the next bar.
+        let song = parse_file(&[], &[(0, 60, 96), (0, 64, 96), (288, 65, 96), (384, 67, 96)]);
+        assert_eq!(bars(&song), vec![0, 0, 0, 1]);
+        let onsets: Vec<usize> = song.notes.iter().map(|n| n.onset).collect();
+        assert_eq!(onsets, vec![0, 0, 1, 2]);
+        assert!((song.notes[3].start - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn midi_file_bars_follow_compound_and_changing_time_signatures() {
+        // Two bars of 6/8 (288 ticks each), then 2/4 (192 ticks each).
+        let song = parse_file(
+            &[
+                (0, midly::MetaMessage::TimeSignature(6, 3, 24, 8)),
+                (576, midly::MetaMessage::TimeSignature(2, 2, 24, 8)),
+            ],
+            &[(0, 60, 48), (240, 62, 48), (288, 64, 48), (576, 65, 48), (767, 67, 48), (960, 69, 48)],
+        );
+        // The note at 767 is a hair early for the bar line at 768.
+        assert_eq!(bars(&song), vec![0, 0, 1, 2, 3, 4]);
+        assert_eq!((song.beats_per_measure, song.beat_unit), (6, 8));
+    }
+
+    #[test]
+    fn midi_file_notes_struck_almost_together_are_one_chord() {
+        let song = parse_file(&[], &[(0, 60, 96), (4, 64, 96), (24, 67, 96)]);
+        let onsets: Vec<usize> = song.notes.iter().map(|n| n.onset).collect();
+        assert_eq!(onsets, vec![0, 0, 1]);
+    }
+
+    #[test]
+    fn midi_file_tempo_is_read_with_120_as_default() {
+        let notes = [(0, 60, 96)];
+        assert!((parse_file(&[], &notes).bpm - 120.0).abs() < 1e-3);
+        let slow = parse_file(&[(0, midly::MetaMessage::Tempo(1_000_000.into()))], &notes);
+        assert!((slow.bpm - 60.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn random_song_bars_continue_across_pages() {
+        let mut song = RandomSong::new(60, 72, None);
+        for _ in 0..3 {
+            song.advance();
+        }
+        let bars: Vec<usize> = song.peek(6).iter().map(|n| n.bar).collect();
+        assert_eq!(bars, vec![0, 1, 1, 1, 1, 2]);
+    }
+
+    #[test]
+    fn random_practice_piece_is_whole_bars_and_keeps_the_session() {
+        let mut song = Song::Random(RandomSong::new(60, 72, None));
+        let before: Vec<u8> = song.peek(8).iter().map(|n| n.midi).collect();
+        let (piece, _) = song.practice_piece();
+        assert_eq!(piece.len(), RANDOM_PIECE_BARS * 4);
+        assert_eq!(piece[piece.len() - 1].bar, RANDOM_PIECE_BARS - 1);
+        let after: Vec<u8> = song.peek(8).iter().map(|n| n.midi).collect();
+        assert_eq!(before, after);
     }
 
     // ── RandomSong ───────────────────────────────────────────────────────────────

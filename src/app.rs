@@ -1,10 +1,12 @@
 use crate::{
     config::Config,
     midi::MidiReceiver,
+    practice::{Practice, Timing},
     scheduler::{BOX_WEIGHTS, FAST_THRESHOLD_MS},
     song::{MidiFileSong, RandomSong, Song},
     staff::{Clef, Note},
     state::AppState,
+    tempo::PlayedTempo,
 };
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke};
 use std::cmp::Ordering;
@@ -15,6 +17,9 @@ const CORRECT_DISPLAY_MS: u64 = 900;
 const KEY_FLASH_MS: u64 = 500;
 /// How long a wrongly played note stays drawn on the staff next to the expected one.
 const WRONG_DISPLAY_MS: u64 = 1500;
+/// Keys struck this soon after a practice mistake belong to the same fumble, so
+/// they do not count towards the new try.
+const MISTAKE_GRACE_MS: u64 = 150;
 
 const GOLD: Color32 = Color32::from_rgb(212, 175, 55);
 const GREEN: Color32 = Color32::from_rgb(50, 180, 80);
@@ -41,9 +46,14 @@ pub struct TrainerApp {
     page: Vec<Note>,
     page_cursor: usize,
     page_size: usize,
-    beat_cursor: f32,
     last_key_result: Option<(u8, bool, Instant)>,
     show_keyboard: bool,
+    /// Present while practising in stages; it then supplies the notes instead
+    /// of `song`.
+    practice: Option<Practice>,
+    /// When the practice mistake that is being shown was made.
+    mistake_at: Option<Instant>,
+    played_tempo: PlayedTempo,
 }
 
 #[derive(Default)]
@@ -63,6 +73,8 @@ enum Feedback {
     Correct(Note),
     Wrong { expected: Note, got: Note },
     OutOfRange(Note),
+    /// Right note, wrong moment (timed practice only).
+    OffBeat { note: Note, early: bool },
 }
 
 impl TrainerApp {
@@ -88,6 +100,15 @@ impl TrainerApp {
             }
             Err(e) => (None, None, Some(e)),
         };
+        Self {
+            midi,
+            midi_port_name,
+            midi_error,
+            ..Self::without_midi(config, app_state)
+        }
+    }
+
+    fn without_midi(config: Config, app_state: AppState) -> Self {
         let active_low = app_state.training_low.unwrap_or(config.midi_low);
         let active_high = app_state.training_high.unwrap_or(config.midi_high);
         let song = Song::Random(RandomSong::new(active_low, active_high, None));
@@ -97,9 +118,9 @@ impl TrainerApp {
         Self {
             config,
             app_state,
-            midi,
-            midi_port_name,
-            midi_error,
+            midi: None,
+            midi_port_name: None,
+            midi_error: None,
             current_note,
             feedback: Feedback::Waiting,
             correct_at: None,
@@ -110,18 +131,40 @@ impl TrainerApp {
             page,
             page_cursor: 0,
             page_size,
-            beat_cursor: 0.0,
             last_key_result: None,
             show_keyboard: true,
+            practice: None,
+            mistake_at: None,
+            played_tempo: PlayedTempo::default(),
         }
     }
 
+    fn peek_notes(&self, count: usize) -> Vec<Note> {
+        self.practice.as_ref().map_or_else(|| self.song.peek(count), |p| p.peek(count))
+    }
+
+    fn progress(&self) -> Option<(usize, usize)> {
+        self.practice.as_ref().map_or_else(|| self.song.progress(), |p| Some(p.progress()))
+    }
+
+    fn is_complete(&self) -> bool {
+        self.practice.as_ref().map_or_else(|| self.song.is_complete(), Practice::is_complete)
+    }
+
     fn advance_to_next(&mut self) {
-        self.beat_cursor += self.page.get(self.page_cursor).map_or(1.0, |n| n.beats);
-        self.song.advance();
+        let new_stage = if let Some(p) = &mut self.practice {
+            p.advance()
+        } else {
+            self.song.advance();
+            false
+        };
+        if new_stage {
+            self.load_page();
+            return;
+        }
         self.page_cursor += 1;
         if self.page_cursor >= self.page.len() {
-            self.page = self.song.peek(self.page_size.max(1));
+            self.page = self.peek_notes(self.page_size.max(1));
             self.page_cursor = 0;
         }
         if let Some(note) = self.page.get(self.page_cursor).copied() {
@@ -133,46 +176,155 @@ impl TrainerApp {
         self.last_key_result = None;
     }
 
-    fn reset_page(&mut self) {
-        self.page = self.song.peek(self.page_size.max(1));
+    /// Leaves out the current note without playing it.
+    fn skip_note(&mut self) {
+        self.advance_to_next();
+        self.played_tempo.interrupt();
+    }
+
+    /// Shows the notes from the current position on a new page, for when playing
+    /// does not simply continue with the next note.
+    fn load_page(&mut self) {
+        self.page = self.peek_notes(self.page_size.max(1));
         self.page_cursor = 0;
-        self.beat_cursor = 0.0;
-        self.current_note = self.page.first().copied().unwrap_or(Note::new(60));
+        self.current_note = self.page.first().copied().unwrap_or(self.current_note);
+        self.feedback = Feedback::Waiting;
+        self.correct_at = None;
+        self.mistake_at = None;
+        self.note_shown_at = Some(Instant::now());
         self.last_key_result = None;
+        self.played_tempo.interrupt();
+    }
+
+    /// Shows a song from its start.  Practice starts over with the new song.
+    fn reset_page(&mut self) {
+        self.played_tempo = PlayedTempo::default();
+        if self.practice.is_some() {
+            self.start_practice();
+        } else {
+            self.load_page();
+        }
+    }
+
+    fn start_practice(&mut self) {
+        let (notes, bpm) = self.song.practice_piece();
+        self.practice = Practice::new(notes, bpm);
+        self.load_page();
+    }
+
+    fn toggle_practice(&mut self) {
+        if self.practice.take().is_some() {
+            self.load_page();
+        } else {
+            self.start_practice();
+        }
+    }
+
+    /// Moves to another practice stage, or back to the start of this one.
+    fn change_stage(&mut self, change: fn(&mut Practice)) {
+        if let Some(p) = &mut self.practice {
+            change(p);
+            self.load_page();
+        }
+    }
+
+    fn begin_range_setting(&mut self) {
+        self.mode = AppMode::SettingRange(Vec::new());
+        self.correct_at = None;
+        self.feedback = Feedback::Waiting;
+        // Cancelling must not be a way around a mistake or a pause in the beat.
+        self.change_stage(Practice::restart_stage);
     }
 
     fn restart_song(&mut self) {
         self.song.restart();
         self.reset_page();
         self.score = Score::default();
-        self.feedback = Feedback::Waiting;
-        self.correct_at = None;
-        self.note_shown_at = Some(Instant::now());
-        self.last_key_result = None;
     }
 
-    fn handle_midi_note(&mut self, played: u8) {
+    fn handle_midi_note(&mut self, played: u8, now: Instant) {
+        if let Some(when) = self.mistake_at {
+            if now.saturating_duration_since(when) < Duration::from_millis(MISTAKE_GRACE_MS) {
+                return;
+            }
+            // The player has already started over.
+            self.change_stage(Practice::restart_stage);
+        }
         // If the previous note was correct and the display delay is still running,
         // advance immediately so the player doesn't have to wait for the animation.
         if matches!(self.feedback, Feedback::Correct(_)) {
             self.advance_to_next();
         }
+        if self.is_complete() {
+            return;
+        }
+        if let Some(p) = &mut self.practice
+            && p.bring_forward(played) {
+            // The order within the chord may have changed: redraw what is left of it.
+            let rest = p.peek(self.page.len() - self.page_cursor);
+            self.page.splice(self.page_cursor.., rest);
+            self.current_note = self.page[self.page_cursor];
+        }
         self.score.attempts += 1;
-        if played == self.current_note.midi {
-            let latency = self.note_shown_at
-                .map_or(Duration::from_secs(99), |t| t.elapsed());
-            self.song.record_correct(played, latency);
-            self.score.correct += 1;
-            self.feedback = Feedback::Correct(self.current_note);
-            self.correct_at = Some(Instant::now());
-            self.last_key_result = Some((played, true, Instant::now()));
-        } else {
+        if played != self.current_note.midi {
             self.song.record_incorrect(self.current_note.midi);
             self.feedback = Feedback::Wrong {
                 expected: self.current_note,
                 got: Note::new(played),
             };
-            self.last_key_result = Some((played, false, Instant::now()));
+            self.last_key_result = Some((played, false, now));
+            self.note_mistake(now);
+            return;
+        }
+        let timing = self.practice.as_ref().map_or(Timing::OnTime, |p| p.timing(now));
+        if timing != Timing::OnTime {
+            self.miss_beat(timing == Timing::Early, now);
+            return;
+        }
+        let latency = self.note_shown_at
+            .map_or(Duration::from_secs(99), |t| now.saturating_duration_since(t));
+        self.song.record_correct(played, latency);
+        self.score.correct += 1;
+        self.played_tempo.record(&self.current_note, now);
+        self.feedback = Feedback::Correct(self.current_note);
+        self.correct_at = Some(now);
+        self.last_key_result = Some((played, true, now));
+        if let Some(p) = &mut self.practice {
+            p.mark_played(now);
+            // The beat does not wait, so show the next note at once.
+            if p.target_bpm().is_some() && !p.on_last_note() {
+                self.advance_to_next();
+                self.last_key_result = Some((played, true, now));
+            }
+        }
+    }
+
+    fn miss_beat(&mut self, early: bool, now: Instant) {
+        self.feedback = Feedback::OffBeat { note: self.current_note, early };
+        self.last_key_result = None;
+        self.note_mistake(now);
+    }
+
+    /// In practice, a mistake sends the player back to the start of the stage,
+    /// once it has been shown for a moment.
+    fn note_mistake(&mut self, now: Instant) {
+        self.played_tempo.interrupt();
+        if self.practice.is_some() {
+            self.mistake_at = Some(now);
+        }
+    }
+
+    /// Handles practice events that come from time passing: going back after a
+    /// mistake, and noticing that a note was not played in time.
+    fn update_practice(&mut self, now: Instant) {
+        if self.mistake_at.is_some_and(|t| {
+            now.saturating_duration_since(t) >= Duration::from_millis(WRONG_DISPLAY_MS)
+        }) {
+            self.change_stage(Practice::restart_stage);
+        } else if matches!(self.feedback, Feedback::Waiting)
+            && self.practice.as_ref().is_some_and(|p| p.timing(now) == Timing::Late) {
+            self.score.attempts += 1;
+            self.miss_beat(false, now);
         }
     }
 
@@ -200,9 +352,6 @@ impl TrainerApp {
         self.song = Song::Random(RandomSong::new(low, high, None));
         self.reset_page();
         self.mode = AppMode::Playing;
-        self.feedback = Feedback::Waiting;
-        self.correct_at = None;
-        self.note_shown_at = Some(Instant::now());
     }
 
     fn reset_range(&mut self) {
@@ -215,9 +364,6 @@ impl TrainerApp {
         let high = self.app_state.training_high.unwrap_or(self.config.midi_high);
         self.song = Song::Random(RandomSong::new(low, high, None));
         self.reset_page();
-        self.feedback = Feedback::Waiting;
-        self.correct_at = None;
-        self.note_shown_at = Some(Instant::now());
     }
 
     fn load_midi_file(&mut self) {
@@ -230,9 +376,6 @@ impl TrainerApp {
                     self.song = Song::MidiFile(f);
                     self.reset_page();
                     self.score = Score::default();
-                    self.feedback = Feedback::Waiting;
-                    self.correct_at = None;
-                    self.note_shown_at = Some(Instant::now());
                     self.mode = AppMode::Playing;
                     self.midi_error = None;
                 }
@@ -304,25 +447,28 @@ impl TrainerApp {
             );
         }
 
-        // Measure bar lines: placed by cumulative beats rather than note count.
-        let played_page_beats: f32 = self.page[..self.page_cursor].iter().map(|n| n.beats).sum();
-        let page_start_beat = self.beat_cursor - played_page_beats;
-        let beats_f = f32::from(beats);
+        // Measure bar lines: between notes that lie in different bars.
         let visible = self.page.len().min(page_size);
-        let mut running_beats = page_start_beat;
-        for i in 0..visible {
-            if i > 0 {
-                let curr_measure = (running_beats / beats_f).floor() as i32;
-                let prev_measure = ((running_beats - self.page[i - 1].beats) / beats_f).floor() as i32;
-                if curr_measure > prev_measure {
-                    let bar_x = notes_start_x + (i as f32 - 0.5) * note_spacing;
-                    painter.line_segment(
-                        [Pos2::new(bar_x, system_top_y), Pos2::new(bar_x, system_bottom_y)],
-                        staff_stroke,
-                    );
-                }
+        for i in 1..visible {
+            if self.page[i].bar != self.page[i - 1].bar {
+                let bar_x = notes_start_x + (i as f32 - 0.5) * note_spacing;
+                painter.line_segment(
+                    [Pos2::new(bar_x, system_top_y), Pos2::new(bar_x, system_bottom_y)],
+                    staff_stroke,
+                );
             }
-            running_beats += self.page[i].beats;
+        }
+
+        // Timed practice: a line moves from the previous note to the current one
+        // and arrives when it is time to play.  It also shows how long to wait
+        // where the piece has a rest.
+        if self.mistake_at.is_none()
+            && let Some(position) = self.practice.as_ref().and_then(|p| p.beat_position(Instant::now())) {
+            let x = notes_start_x + (self.page_cursor as f32 - 1.0 + position) * note_spacing;
+            painter.line_segment(
+                [Pos2::new(x, system_top_y - line_spacing), Pos2::new(x, system_bottom_y + line_spacing)],
+                Stroke::new(3.0_f32, GOLD.gamma_multiply(0.5)),
+            );
         }
 
         let note_r = line_spacing * 0.45;
@@ -350,6 +496,7 @@ impl TrainerApp {
                     Feedback::Wrong { .. } if wrong_ghost.is_some() => GREEN,
                     Feedback::Wrong { .. } => RED,
                     Feedback::Waiting | Feedback::OutOfRange(_) => GOLD,
+                    Feedback::OffBeat { .. } => RED,
                 },
                 Ordering::Greater => Color32::from_gray(155),
             };
@@ -446,6 +593,98 @@ impl TrainerApp {
         }
 
         page_size
+    }
+
+    /// Shows how fast the player is playing in the top right corner.
+    fn draw_played_tempo(&self, painter: &Painter, rect: Rect) {
+        let bpm = self.played_tempo.bpm().map_or_else(|| "–".to_string(), |b| format!("{b:.0}"));
+        let corner = rect.right_top() + egui::vec2(-12.0, 6.0);
+        let playing = painter.text(
+            corner,
+            egui::Align2::RIGHT_TOP,
+            format!("Playing at {bpm} BPM"),
+            FontId::proportional(20.0),
+            Color32::from_gray(200),
+        );
+        if let Some(p) = &self.practice
+            && let (Some(target), Some(margin)) = (p.target_bpm(), p.margin_pct()) {
+            painter.text(
+                playing.right_bottom(),
+                egui::Align2::RIGHT_TOP,
+                format!("Target {target:.0} BPM, timing within {margin}%"),
+                FontId::proportional(14.0),
+                GOLD,
+            );
+        }
+    }
+
+    /// Header row that turns practice on and off and moves between its stages.
+    fn practice_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = &self.practice else {
+            if ui.small_button("Practice Bar by Bar [P]").clicked() {
+                self.toggle_practice();
+            }
+            return;
+        };
+        let (stage, stages) = p.stage();
+        let (has_previous, has_next) = (p.has_previous_stage(), p.has_next_stage());
+        ui.label(format!("Practice {stage}/{stages}: {}", p.stage_name()));
+        let mut button = |label, hint, enabled| {
+            ui.add_enabled(enabled, egui::Button::new(label).small()).on_hover_text(hint).clicked()
+        };
+        if button("<<", "One bar fewer at a time, or an easier timed stage", has_previous) {
+            self.change_stage(Practice::previous_level);
+        }
+        if button("<", "Previous stage", has_previous) {
+            self.change_stage(Practice::previous_stage);
+        }
+        if button(">", "Next stage", has_next) {
+            self.change_stage(Practice::next_stage);
+        }
+        if button(">>", "One bar more at a time, or a harder timed stage", has_next) {
+            self.change_stage(Practice::next_level);
+        }
+        if button("Exit Practice [P]", "Back to normal play", true) {
+            self.toggle_practice();
+        }
+    }
+
+    /// Status line and buttons for the current note while practising.
+    fn practice_feedback(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = &self.practice else { return };
+        let stage = p.stage_name();
+        let (idx, total) = p.progress();
+        match self.feedback {
+            Feedback::Waiting | Feedback::OutOfRange(_) => {
+                let hint = if p.target_bpm().is_some() {
+                    "start when you like, then play each note as the line reaches it."
+                } else {
+                    "play it without a mistake to move on."
+                };
+                ui.label(format!("Note {}/{total} of {stage} — {hint}", idx + 1));
+                ui.colored_label(GOLD, format!("Note: {}", self.current_note));
+            }
+            Feedback::Correct(note) => {
+                let text = if p.on_last_note() {
+                    format!("Perfect! You played {stage} without a mistake.")
+                } else {
+                    format!("Correct! ({note})")
+                };
+                ui.colored_label(GREEN, text);
+                if ui.button("Next now").clicked() {
+                    self.advance_to_next();
+                }
+            }
+            Feedback::Wrong { expected, got } => {
+                ui.colored_label(RED, format!("Wrong — expected {expected}, got {got}."));
+                ui.colored_label(RED, format!("Starting {stage} again."));
+            }
+            Feedback::OffBeat { note, early } => {
+                let problem = if early { "Too early" } else { "Too late" };
+                ui.colored_label(RED, format!("{problem} — {note} was off the beat."));
+                ui.colored_label(RED, format!("Starting {stage} again."));
+            }
+        }
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -631,17 +870,19 @@ impl eframe::App for TrainerApp {
         for note in midi_notes {
             if is_setting_range {
                 self.handle_range_key(note);
-            } else if self.song.in_range(note) {
-                self.handle_midi_note(note);
+            } else if self.practice.is_some() || self.song.in_range(note) {
+                // In practice every wrong key is a mistake, wherever it is.
+                self.handle_midi_note(note, Instant::now());
             } else {
                 self.feedback = Feedback::OutOfRange(Note::new(note));
             }
         }
 
-        let (r_pressed, ctrl_r_pressed, k_pressed, esc_pressed) = ctx.input(|i| (
+        let (r_pressed, ctrl_r_pressed, k_pressed, p_pressed, esc_pressed) = ctx.input(|i| (
             i.key_pressed(egui::Key::R) && !i.modifiers.ctrl,
             i.key_pressed(egui::Key::R) && i.modifiers.ctrl,
             i.key_pressed(egui::Key::K),
+            i.key_pressed(egui::Key::P),
             i.key_pressed(egui::Key::Escape),
         ));
         if ctrl_r_pressed && matches!(self.mode, AppMode::Playing) {
@@ -651,13 +892,15 @@ impl eframe::App for TrainerApp {
             self.show_keyboard = !self.show_keyboard;
         }
         if r_pressed && matches!(self.mode, AppMode::Playing) && self.song.as_random().is_some() {
-            self.mode = AppMode::SettingRange(Vec::new());
-            self.correct_at = None;
-            self.feedback = Feedback::Waiting;
+            self.begin_range_setting();
+        }
+        if p_pressed && matches!(self.mode, AppMode::Playing) {
+            self.toggle_practice();
         }
         if esc_pressed {
             match self.mode {
                 AppMode::SettingRange(_) => self.mode = AppMode::Playing,
+                AppMode::Playing if self.practice.is_some() => self.toggle_practice(),
                 AppMode::Playing if matches!(self.song, Song::MidiFile(_)) => self.exit_to_random(),
                 AppMode::Playing => {}
             }
@@ -671,6 +914,16 @@ impl eframe::App for TrainerApp {
             } else {
                 ctx.request_repaint_after(delay.saturating_sub(elapsed));
             }
+        }
+
+        if matches!(self.mode, AppMode::Playing) {
+            self.update_practice(Instant::now());
+        }
+        if self.practice.as_ref().is_some_and(|p| p.beat_position(Instant::now()).is_some()) {
+            ctx.request_repaint(); // the beat line is moving
+        }
+        if let Some(t) = self.mistake_at {
+            ctx.request_repaint_after(Duration::from_millis(WRONG_DISPLAY_MS).saturating_sub(t.elapsed()));
         }
 
         // Only schedule flash repaints on the wrong-note path; on the correct path
@@ -717,11 +970,11 @@ impl eframe::App for TrainerApp {
                 || r.active_high != self.config.midi_high;
             (label, changed)
         });
+        let song_is_complete = self.is_complete();
         let midi_file_info: Option<(String, usize, usize, bool)> = self.song.as_midi_file().map(|f| {
-            let (idx, total) = f.progress();
-            (f.filename.clone(), idx, total, f.is_complete())
+            let (idx, total) = self.progress().unwrap_or_default();
+            (f.filename.clone(), idx, total, song_is_complete)
         });
-        let song_is_complete = self.song.is_complete();
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.vertical_centered(|ui| {
@@ -745,9 +998,7 @@ impl eframe::App for TrainerApp {
                         ));
                         if mode_state.is_none() {
                             if ui.small_button("Set Range [R]").clicked() {
-                                self.mode = AppMode::SettingRange(Vec::new());
-                                self.correct_at = None;
-                                self.feedback = Feedback::Waiting;
+                                self.begin_range_setting();
                             }
                             if range_info.as_ref().is_some_and(|(_, changed)| *changed)
                                 && ui.small_button("Reset").clicked()
@@ -768,10 +1019,15 @@ impl eframe::App for TrainerApp {
                     if ui.small_button("Load MIDI").clicked() {
                         self.load_midi_file();
                     }
-                    if midi_file_info.is_some() && ui.small_button("Exit Song [Esc]").clicked() {
+                    let exit_label = if self.practice.is_some() { "Exit Song" } else { "Exit Song [Esc]" };
+                    if midi_file_info.is_some() && ui.small_button(exit_label).clicked() {
                         self.exit_to_random();
                     }
                 });
+
+                if mode_state.is_none() {
+                    ui.horizontal(|ui| self.practice_controls(ui));
+                }
 
                 if let Some(ref s) = box_display {
                     ui.label(s);
@@ -803,11 +1059,13 @@ impl eframe::App for TrainerApp {
                 ui.add_space(12.0);
 
                 if song_is_complete {
-                    let total = self.song.progress().map_or(0, |(_, t)| t);
-                    ui.colored_label(
-                        Color32::from_rgb(50, 180, 80),
-                        format!("Complete! {}/{} notes correct{}.", self.score.correct, total, accuracy_str),
-                    );
+                    let message = if self.practice.is_some() {
+                        "Practice complete! You played the whole piece perfectly, in time and at full tempo.".to_string()
+                    } else {
+                        let total = self.progress().map_or(0, |(_, t)| t);
+                        format!("Complete! {}/{} notes correct{}.", self.score.correct, total, accuracy_str)
+                    };
+                    ui.colored_label(Color32::from_rgb(50, 180, 80), message);
                     ui.horizontal(|ui| {
                         if ui.button("Restart [Ctrl+R]").clicked() {
                             self.restart_song();
@@ -825,6 +1083,8 @@ impl eframe::App for TrainerApp {
                     if ui.button("Cancel [Esc]").clicked() {
                         self.mode = AppMode::Playing;
                     }
+                } else if self.practice.is_some() {
+                    self.practice_feedback(ui);
                 } else {
                     let is_midi_file = midi_file_info.is_some();
                     match self.feedback {
@@ -841,7 +1101,7 @@ impl eframe::App for TrainerApp {
                                 format!("Note: {}", self.current_note),
                             );
                             if ui.button("Skip").clicked() {
-                                self.advance_to_next();
+                                self.skip_note();
                             }
                         }
                         Feedback::Correct(note) => {
@@ -876,9 +1136,10 @@ impl eframe::App for TrainerApp {
                                 );
                             }
                             if ui.button("Skip").clicked() {
-                                self.advance_to_next();
+                                self.skip_note();
                             }
                         }
+                        Feedback::OffBeat { .. } => {} // only happens in practice
                         Feedback::OutOfRange(note) => {
                             let (lo, hi) = self.song.as_random()
                                 .map_or((0, 127), |r| (r.active_low, r.active_high));
@@ -888,7 +1149,7 @@ impl eframe::App for TrainerApp {
                                     Note::new(lo), Note::new(hi), self.current_note),
                             );
                             if ui.button("Skip").clicked() {
-                                self.advance_to_next();
+                                self.skip_note();
                             }
                         }
                     }
@@ -910,10 +1171,11 @@ impl eframe::App for TrainerApp {
             let new_page_size = self.draw_staff(ui.painter(), staff_rect);
             if new_page_size != self.page_size {
                 self.page_size = new_page_size;
-                self.page = self.song.peek(self.page_size);
+                self.page = self.peek_notes(self.page_size);
                 self.page_cursor = 0;
                 self.current_note = self.page.first().copied().unwrap_or(self.current_note);
             }
+            self.draw_played_tempo(ui.painter(), staff_rect);
             if let Some(kb) = kb_rect {
                 self.draw_keyboard(ui.painter(), kb);
             }
@@ -924,6 +1186,121 @@ impl eframe::App for TrainerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Practice ──────────────────────────────────────────────────────────────
+
+    fn practising_app() -> TrainerApp {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        app.toggle_practice();
+        app
+    }
+
+    fn stage(app: &TrainerApp) -> usize {
+        app.practice.as_ref().unwrap().stage().0
+    }
+
+    /// Plays correct notes `gap` apart until the next stage, and returns the
+    /// time after the last one was shown.
+    fn play_stage(app: &mut TrainerApp, mut now: Instant, gap: Duration) -> Instant {
+        while !app.practice.as_ref().unwrap().on_last_note() {
+            let pos = app.progress();
+            app.handle_midi_note(app.current_note.midi, now);
+            if matches!(app.feedback, Feedback::Correct(_)) {
+                app.advance_to_next();
+            }
+            assert_ne!(app.progress(), pos, "the note was not accepted");
+            now += gap;
+            app.update_practice(now);
+        }
+        app.handle_midi_note(app.current_note.midi, now);
+        assert!(matches!(app.feedback, Feedback::Correct(_)));
+        app.advance_to_next();
+        now + gap
+    }
+
+    #[test]
+    fn practice_reaches_the_end_and_measures_the_tempo() {
+        let mut app = practising_app();
+        let mut now = Instant::now();
+        // 4 random bars: 10 stages of notes only, however fast they are played.
+        for expected in 1..=10 {
+            assert_eq!(stage(&app), expected);
+            now = play_stage(&mut app, now, Duration::from_millis(300));
+        }
+        while !app.is_complete() {
+            let bpm = app.practice.as_ref().unwrap().target_bpm().unwrap();
+            now = play_stage(&mut app, now, Duration::from_secs_f32(60.0 / bpm));
+            assert!((app.played_tempo.bpm().unwrap() - bpm).abs() < 0.5);
+        }
+        assert_eq!(app.score.correct, app.score.attempts);
+        let attempts = app.score.attempts;
+        app.handle_midi_note(app.current_note.midi, now);
+        assert_eq!(app.score.attempts, attempts, "nothing is left to play");
+    }
+
+    #[test]
+    fn practice_mistake_restarts_only_the_current_stage() {
+        let mut app = practising_app();
+        let now = play_stage(&mut app, Instant::now(), Duration::from_millis(300));
+        let first = app.current_note.midi;
+        app.handle_midi_note(first, now);
+        app.handle_midi_note(app.page[1].midi, now);
+        assert_eq!(app.progress(), Some((1, 4)));
+        // A key outside every range is wrong too.
+        let wrong = now + Duration::from_millis(500);
+        app.handle_midi_note(127, wrong);
+        assert!(matches!(app.feedback, Feedback::Wrong { .. }));
+        app.update_practice(wrong + Duration::from_millis(100));
+        assert!(matches!(app.feedback, Feedback::Wrong { .. }), "the mistake is shown first");
+        app.update_practice(wrong + Duration::from_millis(WRONG_DISPLAY_MS));
+        assert_eq!((stage(&app), app.progress()), (2, Some((0, 4))));
+        assert_eq!(app.current_note.midi, first);
+    }
+
+    #[test]
+    fn practice_can_start_over_before_the_mistake_disappears() {
+        let mut app = practising_app();
+        let now = Instant::now();
+        let first = app.current_note.midi;
+        app.handle_midi_note(127, now);
+        // Part of the same fumble.
+        app.handle_midi_note(first, now + Duration::from_millis(50));
+        assert!(matches!(app.feedback, Feedback::Wrong { .. }));
+        app.handle_midi_note(first, now + Duration::from_millis(400));
+        assert!(matches!(app.feedback, Feedback::Correct(_)));
+    }
+
+    #[test]
+    fn timed_practice_restarts_when_a_note_is_early_or_missing() {
+        let mut app = practising_app();
+        for _ in 0..4 {
+            app.change_stage(Practice::next_level);
+        }
+        let now = Instant::now();
+        app.handle_midi_note(app.current_note.midi, now);
+        assert_eq!(app.progress(), Some((1, 16)), "timed notes move on at once");
+        app.handle_midi_note(app.current_note.midi, now + Duration::from_millis(400));
+        assert!(matches!(app.feedback, Feedback::OffBeat { early: true, .. }));
+
+        app.change_stage(Practice::restart_stage);
+        app.handle_midi_note(app.current_note.midi, now);
+        app.update_practice(now + Duration::from_secs(1));
+        assert!(matches!(app.feedback, Feedback::Waiting));
+        app.update_practice(now + Duration::from_secs(5));
+        assert!(matches!(app.feedback, Feedback::OffBeat { early: false, .. }));
+    }
+
+    #[test]
+    fn leaving_practice_returns_to_the_same_place_in_the_song() {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        app.advance_to_next();
+        let before: Vec<u8> = app.song.peek(4).iter().map(|n| n.midi).collect();
+        app.toggle_practice();
+        play_stage(&mut app, Instant::now(), Duration::from_millis(300));
+        app.toggle_practice();
+        let after: Vec<u8> = app.page.iter().take(4).map(|n| n.midi).collect();
+        assert_eq!(before, after);
+    }
 
     // ── piano_is_black ────────────────────────────────────────────────────────
 
