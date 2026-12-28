@@ -223,7 +223,7 @@ impl TrainerApp {
 
     fn start_practice(&mut self) {
         let (notes, bpm) = self.song.practice_piece();
-        self.practice = Practice::new(notes, bpm);
+        self.practice = Practice::new(notes, bpm, self.config.timing_margins());
         self.load_page();
     }
 
@@ -565,7 +565,9 @@ impl TrainerApp {
                 Ordering::Less => Color32::from_gray(80),
                 Ordering::Equal => match self.feedback {
                     Feedback::Correct(_) => GREEN,
-                    Feedback::Wrong { .. } | Feedback::OutOfRange(_) if wrong_ghost.is_some() => GREEN,
+                    Feedback::Wrong { .. } | Feedback::OutOfRange(_) if wrong_ghost.is_some() => {
+                        GREEN
+                    }
                     Feedback::Wrong { .. } => RED,
                     Feedback::Waiting | Feedback::OutOfRange(_) => GOLD,
                     Feedback::OffBeat { .. } => RED,
@@ -1451,7 +1453,10 @@ mod tests {
         app.handle_midi_note(app.current_note.midi, Instant::now());
         app.handle_out_of_range_note(81);
         assert_eq!(app.page_cursor, 1);
-        assert!(app.correct_at.is_none(), "the wrong note must not be cut short");
+        assert!(
+            app.correct_at.is_none(),
+            "the wrong note must not be cut short"
+        );
         assert_eq!(shown_wrong_note(&app), Some(81));
     }
 
