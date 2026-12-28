@@ -35,7 +35,6 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 - Set range interactively: press **R**, then play any two keys
 - Leitner spaced-repetition scheduler: 5 box levels; weaker notes appear more often
 - Response latency tracking: fast answers (< 1500 ms) advance the note up a box; slow correct answers stay; wrong answers reset to box 0
-- Training range remembered across sessions (`~/.cache/midi-staff-trainer/state.toml`)
 
 ### MIDI file mode
 - Open any `.mid` file via the file picker
@@ -68,7 +67,18 @@ How it works:
 - The tempo you are playing at, in quarter notes per minute, is shown at the top right of the staff
 - Score tracking (correct / total attempts, accuracy %)
 - Restart current song/session: **Ctrl+R** or the Restart button
-- All state persisted in `~/.cache/midi-staff-trainer/state.toml`
+- Continues where you left off, see [Stopping and starting](#stopping-and-starting)
+
+### Stopping and starting
+The program saves its state in `~/.cache/midi-staff-trainer/state.toml` after every change, and continues from there the next time it starts. The state covers:
+
+- The training range, the box of every note, and the upcoming notes
+- The open MIDI file and your place in it. If the file cannot be opened, the random trainer starts instead, and the file comes back at a later start once it is available again
+- The practice stage, which starts again from its first note
+- The score, until you restart the song or session
+- Whether the piano keyboard is shown
+
+It closes in an orderly way on SIGTERM (which `systemctl stop` sends), SIGINT (Ctrl+C) and SIGHUP. If the window does not close within 3 seconds, the program exits without waiting for it. Because every change is saved at once, a crash or a forced kill loses at most the note being played.
 
 ## Keyboard shortcuts
 
@@ -175,7 +185,8 @@ A config file from an older version does not have these settings. Add the two li
 | `src/staff.rs` | `Note` type — letter names, octaves, staff positions |
 | `src/scheduler.rs` | Leitner spaced-repetition scheduler — box levels, weighted draws, latency tracking |
 | `src/config.rs` | TOML config — load / save / defaults (`~/.config/…/config.toml`) |
-| `src/state.rs` | Runtime state — training range persisted across sessions (`~/.cache/…/state.toml`) |
+| `src/state.rs` | Runtime state persisted across sessions (`~/.cache/…/state.toml`) |
+| `src/shutdown.rs` | Closes the window on SIGTERM, SIGINT and SIGHUP |
 | `src/midi.rs` | ALSA MIDI input connection and port listing |
 | `src/main.rs` | Entry point |
 

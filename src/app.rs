@@ -3,15 +3,17 @@ use crate::{
     midi::MidiReceiver,
     practice::{Overview, Practice, Timing},
     scheduler::{BOX_WEIGHTS, FAST_THRESHOLD_MS},
-    song::{MidiFileSong, RandomSong, Song},
+    shutdown,
+    song::{MidiFileSong, RANDOM_PIECE_BPM, RandomSong, Song},
     staff::{Clef, Note},
-    state::AppState,
+    state::{AppState, MidiFileState},
     tempo::PlayedTempo,
 };
 use egui::{
     Color32, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke,
 };
 use std::cmp::Ordering;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const CORRECT_DISPLAY_MS: u64 = 900;
@@ -34,10 +36,19 @@ enum AppMode {
 
 pub struct TrainerApp {
     config: Config,
-    app_state: AppState,
+    /// The state as it was last saved or loaded.
+    saved_state: AppState,
+    /// Range chosen by the player; the range of the keyboard if there is none.
+    training_low: Option<u8>,
+    training_high: Option<u8>,
+    /// The song from the last run if it could not be opened.  It stays in the
+    /// saved state, so it comes back once the file is available again.
+    missing_song: Option<MidiFileState>,
     midi: Option<MidiReceiver>,
     midi_port_name: Option<String>,
     midi_error: Option<String>,
+    /// Why a song could not be opened.
+    song_error: Option<String>,
     current_note: Note,
     feedback: Feedback,
     correct_at: Option<Instant>,
@@ -99,6 +110,10 @@ impl TrainerApp {
             .push("NotoMusic".to_owned());
         cc.egui_ctx.set_fonts(fonts);
 
+        if let Err(e) = shutdown::close_on_signal(cc.egui_ctx.clone()) {
+            eprintln!("Cannot handle signals: {e}");
+        }
+
         let config = Config::load();
         let app_state = AppState::load();
         let (midi, midi_port_name, midi_error) =
@@ -109,42 +124,135 @@ impl TrainerApp {
                 }
                 Err(e) => (None, None, Some(e)),
             };
+        let app = Self::without_midi(config, app_state);
         Self {
             midi,
             midi_port_name,
             midi_error,
-            ..Self::without_midi(config, app_state)
+            ..app
         }
     }
 
     fn without_midi(config: Config, app_state: AppState) -> Self {
         let active_low = app_state.training_low.unwrap_or(config.midi_low);
         let active_high = app_state.training_high.unwrap_or(config.midi_high);
-        let song = Song::Random(RandomSong::new(active_low, active_high, None));
-        let page_size = 8;
-        let page = song.peek(page_size);
-        let current_note = page.first().copied().unwrap_or(Note::new(60));
-        Self {
+        let song = Song::Random(match &app_state.random {
+            Some(state) => RandomSong::restore(active_low, active_high, state),
+            None => RandomSong::new(active_low, active_high, None),
+        });
+        let mut app = Self {
             config,
-            app_state,
+            missing_song: None,
             midi: None,
             midi_port_name: None,
             midi_error: None,
-            current_note,
+            song_error: None,
+            current_note: Note::new(60),
             feedback: Feedback::Waiting,
             correct_at: None,
             note_shown_at: Some(Instant::now()),
-            score: Score::default(),
+            score: Score {
+                correct: app_state.correct,
+                attempts: app_state.attempts,
+            },
             song,
             mode: AppMode::Playing,
-            page,
+            page: Vec::new(),
             page_cursor: 0,
-            page_size,
+            page_size: 8,
             last_key_result: None,
-            show_keyboard: true,
+            show_keyboard: app_state.show_keyboard,
             practice: None,
             mistake_at: None,
             played_tempo: PlayedTempo::default(),
+            training_low: app_state.training_low,
+            training_high: app_state.training_high,
+            saved_state: app_state,
+        };
+        app.restore_song();
+        app.load_page();
+        app
+    }
+
+    /// Reopens the MIDI file and the practice stage from the last run.
+    fn restore_song(&mut self) {
+        if let Some(state) = self.saved_state.midi_file.clone() {
+            match MidiFileSong::load(Path::new(&state.path)) {
+                Ok(mut f) => {
+                    f.go_to(state.index);
+                    self.song = Song::MidiFile(f);
+                }
+                Err(e) => {
+                    self.song_error = Some(format!("{}: {e}", state.path));
+                    self.missing_song = Some(state);
+                }
+            }
+        }
+        let (piece, stage) = match &mut self.song {
+            Song::MidiFile(_) => (
+                Some(self.song.practice_piece()),
+                self.saved_state
+                    .midi_file
+                    .as_ref()
+                    .and_then(|s| s.practice.as_ref()),
+            ),
+            Song::Random(r) => {
+                let state = self.saved_state.random.as_ref();
+                (
+                    state
+                        .and_then(|s| r.restore_piece(&s.piece))
+                        .map(|notes| (notes, RANDOM_PIECE_BPM)),
+                    state.and_then(|s| s.practice.as_ref()),
+                )
+            }
+        };
+        if let (Some((notes, bpm)), Some(stage)) = (piece, stage) {
+            self.practice = Practice::new(notes, bpm, self.config.timing_margins());
+            if let Some(p) = &mut self.practice {
+                p.restore(stage);
+            }
+        }
+    }
+
+    /// Everything that has to come back when the program starts again.
+    fn state(&self) -> AppState {
+        let practice = self.practice.as_ref().map(Practice::state);
+        let mut state = AppState {
+            training_low: self.training_low,
+            training_high: self.training_high,
+            show_keyboard: self.show_keyboard,
+            correct: self.score.correct,
+            attempts: self.score.attempts,
+            random: None,
+            midi_file: self.missing_song.clone(),
+        };
+        match &self.song {
+            Song::Random(r) => {
+                let mut random = r.state();
+                if let Some(p) = &self.practice {
+                    random.piece = p.notes().iter().map(|n| n.midi).collect();
+                }
+                random.practice = practice;
+                state.random = Some(random);
+            }
+            Song::MidiFile(f) => {
+                state.midi_file = Some(MidiFileState {
+                    path: f.path.to_string_lossy().into_owned(),
+                    index: f.index,
+                    practice,
+                });
+            }
+        }
+        state
+    }
+
+    /// Saves the state if it has changed.  Doing this all the time, and not only
+    /// when closing, keeps it safe from crashes and power cuts too.
+    fn save_changes(&mut self) {
+        let state = self.state();
+        if state != self.saved_state {
+            state.save();
+            self.saved_state = state;
         }
     }
 
@@ -385,9 +493,11 @@ impl TrainerApp {
     }
 
     fn set_active_range(&mut self, low: u8, high: u8) {
-        self.app_state.training_low = Some(low);
-        self.app_state.training_high = Some(high);
-        self.app_state.save();
+        self.training_low = Some(low);
+        self.training_high = Some(high);
+        // The player has moved on from the song that could not be opened.
+        self.missing_song = None;
+        self.song_error = None;
         self.song = Song::Random(RandomSong::new(low, high, None));
         self.reset_page();
         self.mode = AppMode::Playing;
@@ -399,11 +509,8 @@ impl TrainerApp {
     }
 
     fn exit_to_random(&mut self) {
-        let low = self.app_state.training_low.unwrap_or(self.config.midi_low);
-        let high = self
-            .app_state
-            .training_high
-            .unwrap_or(self.config.midi_high);
+        let low = self.training_low.unwrap_or(self.config.midi_low);
+        let high = self.training_high.unwrap_or(self.config.midi_high);
         self.song = Song::Random(RandomSong::new(low, high, None));
         self.reset_page();
     }
@@ -420,8 +527,10 @@ impl TrainerApp {
                     self.score = Score::default();
                     self.mode = AppMode::Playing;
                     self.midi_error = None;
+                    self.song_error = None;
+                    self.missing_song = None;
                 }
-                Err(e) => self.midi_error = Some(e),
+                Err(e) => self.song_error = Some(e),
             }
         }
     }
@@ -1277,6 +1386,9 @@ impl eframe::App for TrainerApp {
                 }
                 ui.add_space(8.0);
 
+                if let Some(ref err) = self.song_error {
+                    ui.colored_label(Color32::RED, format!("Cannot open song: {err}"));
+                }
                 if let Some(ref err) = self.midi_error {
                     ui.colored_label(Color32::RED, format!("MIDI error: {err}"));
                     let ports = MidiReceiver::list_ports();
@@ -1421,6 +1533,16 @@ impl eframe::App for TrainerApp {
                 self.draw_keyboard(ui.painter(), kb);
             }
         });
+
+        self.save_changes();
+    }
+
+    fn on_exit(&mut self) {
+        // The last note was right, so it does not have to be played again.
+        if matches!(self.feedback, Feedback::Correct(_)) {
+            self.advance_to_next();
+        }
+        self.save_changes();
     }
 }
 
@@ -1590,6 +1712,133 @@ mod tests {
         app.toggle_practice();
         let after: Vec<u8> = app.page.iter().take(4).map(|n| n.midi).collect();
         assert_eq!(before, after);
+    }
+
+    // ── Saved state ───────────────────────────────────────────────────────────
+
+    /// The program after stopping and starting again.
+    fn restarted(app: &TrainerApp) -> TrainerApp {
+        let new = TrainerApp::without_midi(Config::default(), app.state());
+        assert_eq!(new.state(), app.state());
+        new
+    }
+
+    fn upcoming(app: &TrainerApp) -> Vec<(u8, usize)> {
+        app.peek_notes(16).iter().map(|n| (n.midi, n.bar)).collect()
+    }
+
+    /// Writes a file with three bars of four quarter notes each.
+    fn midi_file(name: &str) -> std::path::PathBuf {
+        let mut track = Vec::new();
+        for midi in 60..72 {
+            track.extend([0, 0x90, midi, 80, 96, 0x80, midi, 0]);
+        }
+        track.extend([0, 0xFF, 0x2F, 0]);
+        let mut data = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+        data.extend(u32::try_from(track.len()).unwrap().to_be_bytes());
+        data.extend(track);
+        let path = std::env::temp_dir().join(format!("trainer-{}-{name}.mid", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        path
+    }
+
+    fn app_with_file(path: &Path) -> TrainerApp {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        app.song = Song::MidiFile(MidiFileSong::load(path).unwrap());
+        app.reset_page();
+        app
+    }
+
+    #[test]
+    fn random_session_continues_after_a_restart() {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        app.set_active_range(48, 72);
+        app.show_keyboard = false;
+        for _ in 0..5 {
+            app.handle_midi_note(app.current_note.midi, Instant::now());
+            app.advance_to_next();
+        }
+        app.handle_midi_note(127, Instant::now());
+        let new = restarted(&app);
+        assert_eq!(upcoming(&new), upcoming(&app));
+        assert_eq!(new.current_note.midi, app.current_note.midi);
+        assert_eq!((new.score.correct, new.score.attempts), (5, 6));
+        assert!(!new.show_keyboard);
+        let boxes = |a: &TrainerApp| a.song.as_random().unwrap().box_counts();
+        assert_eq!(boxes(&new), boxes(&app));
+        assert!(boxes(&new)[0] < 15, "some notes have moved up");
+    }
+
+    #[test]
+    fn practice_of_a_random_piece_continues_at_the_start_of_the_stage() {
+        let mut app = practising_app();
+        let now = play_stage(&mut app, Instant::now(), Duration::from_millis(300));
+        let stage_notes = upcoming(&app);
+        app.handle_midi_note(app.current_note.midi, now);
+        app.advance_to_next();
+        let mut new = restarted(&app);
+        assert_eq!((stage(&new), new.progress()), (2, Some((0, 4))));
+        assert_eq!(upcoming(&new), stage_notes);
+        new.toggle_practice();
+        app.toggle_practice();
+        assert_eq!(upcoming(&new), upcoming(&app));
+    }
+
+    #[test]
+    fn midi_file_and_its_practice_continue_after_a_restart() {
+        let path = midi_file("continue");
+        let mut app = app_with_file(&path);
+        app.advance_to_next();
+        app.advance_to_next();
+        let new = restarted(&app);
+        assert_eq!(new.progress(), Some((2, 12)));
+        assert_eq!(new.current_note.midi, 62);
+        app.toggle_practice();
+        for _ in 0..4 {
+            app.change_stage(Practice::next_level);
+        }
+        let new = restarted(&app);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(stage(&new), 8);
+        assert_eq!(new.practice.as_ref().unwrap().target_bpm(), Some(72.0));
+        assert_eq!(new.page.len(), 8);
+    }
+
+    #[test]
+    fn midi_file_that_is_missing_for_a_while_is_not_forgotten() {
+        let path = midi_file("missing");
+        let mut app = app_with_file(&path);
+        app.toggle_practice();
+        app.change_stage(Practice::next_level);
+        let away = path.with_extension("away");
+        std::fs::rename(&path, &away).unwrap();
+        let mut without = TrainerApp::without_midi(Config::default(), app.state());
+        assert!(without.song_error.is_some());
+        assert!(without.song.as_random().is_some() && without.practice.is_none());
+        without.toggle_practice();
+        let still_without = restarted(&without);
+        std::fs::rename(&away, &path).unwrap();
+        let new = TrainerApp::without_midi(Config::default(), still_without.state());
+        std::fs::remove_file(&path).unwrap();
+        assert!(new.song.as_midi_file().is_some() && new.song_error.is_none());
+        assert_eq!(stage(&new), 4);
+    }
+
+    #[test]
+    fn notes_outside_a_smaller_keyboard_are_not_restored() {
+        let app = practising_app();
+        let config = Config {
+            midi_low: 60,
+            midi_high: 62,
+            ..Config::default()
+        };
+        let mut state = app.state();
+        state.random.as_mut().unwrap().piece[0] = 41;
+        let new = TrainerApp::without_midi(config, state);
+        assert!(new.practice.is_none());
+        let notes = upcoming(&new);
+        assert_eq!(notes.len(), 16);
+        assert!(notes.iter().all(|&(midi, _)| (60..=62).contains(&midi)));
     }
 
     // ── piano_is_black ────────────────────────────────────────────────────────

@@ -3,6 +3,7 @@ mod config;
 mod midi;
 mod practice;
 mod scheduler;
+mod shutdown;
 mod song;
 mod staff;
 mod state;

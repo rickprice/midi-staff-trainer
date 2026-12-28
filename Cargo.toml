@@ -1,6 +1,6 @@
 [package]
 name = "midi-staff-trainer"
-version = "0.4.15"
+version = "0.4.16"
 edition = "2024"
 description = "Interactive MIDI keyboard to musical staff trainer"
 license = "BSD-3-Clause"
@@ -15,6 +15,7 @@ midir = "0.10"
 rand = "0.8"
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
+signal-hook = "0.3"
 toml = "0.8"
 
 [profile.release]

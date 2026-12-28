@@ -1,7 +1,8 @@
 use crate::scheduler::Scheduler;
 use crate::staff::Note;
+use crate::state::RandomState;
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Snap a raw beat duration to the nearest standard note value.
@@ -23,7 +24,7 @@ const LOOKAHEAD: usize = 16;
 
 /// Length and full-speed tempo of a random piece to practise.
 const RANDOM_PIECE_BARS: usize = 4;
-const RANDOM_PIECE_BPM: f32 = 80.0;
+pub const RANDOM_PIECE_BPM: f32 = 80.0;
 
 /// Tempo of a MIDI file that does not declare one, as laid down by the standard.
 const DEFAULT_BPM: f32 = 120.0;
@@ -71,6 +72,48 @@ impl RandomSong {
             beats_per_measure: 4,
             beat_unit: 4,
         }
+    }
+
+    /// Continues a saved endless session.  Notes that are no longer in the range
+    /// are left out.
+    pub fn restore(low: u8, high: u8, state: &RandomState) -> Self {
+        let mut song = Self::new(low, high, None);
+        song.index = state.index;
+        song.scheduler.restore_boxes(&state.boxes);
+        song.queue = state
+            .upcoming
+            .iter()
+            .filter(|&&midi| song.in_range(midi))
+            .take(LOOKAHEAD)
+            .map(|&midi| Note::new(midi))
+            .collect();
+        while song.queue.len() < LOOKAHEAD {
+            song.queue.push_back(song.scheduler.pick_next());
+        }
+        song
+    }
+
+    /// The session without any practice, for continuing in a later run of the
+    /// program.
+    pub fn state(&self) -> RandomState {
+        RandomState {
+            index: self.index,
+            upcoming: self.queue.iter().map(|n| n.midi).collect(),
+            boxes: self.scheduler.boxes(),
+            ..RandomState::default()
+        }
+    }
+
+    /// Puts a saved practice piece together again, unless some of its notes are
+    /// no longer in the range.
+    pub fn restore_piece(&self, midis: &[u8]) -> Option<Vec<Note>> {
+        midis.iter().all(|&midi| self.in_range(midi)).then(|| {
+            midis
+                .iter()
+                .enumerate()
+                .map(|(i, &midi)| place_random(Note::new(midi), i, self.beats_per_measure))
+                .collect()
+        })
     }
 
     pub fn advance(&mut self) {
@@ -171,6 +214,8 @@ impl BarMap {
 }
 
 pub struct MidiFileSong {
+    /// Where the file is, as an absolute path if possible.
+    pub path: PathBuf,
     pub filename: String,
     notes: Vec<Note>,
     pub index: usize,
@@ -187,7 +232,15 @@ impl MidiFileSong {
             .and_then(|n| n.to_str())
             .unwrap_or("unknown.mid")
             .to_string();
-        Self::parse(&data, filename)
+        Ok(Self {
+            path: std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+            ..Self::parse(&data, filename)?
+        })
+    }
+
+    /// Goes to a note, or to the end if there are not that many.
+    pub fn go_to(&mut self, index: usize) {
+        self.index = index.min(self.notes.len());
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -302,6 +355,7 @@ impl MidiFileSong {
         }
 
         Ok(Self {
+            path: PathBuf::new(),
             filename,
             notes,
             index: 0,
@@ -457,6 +511,7 @@ mod tests {
     fn make_midi_song(notes: Vec<u8>) -> MidiFileSong {
         let notes = notes.into_iter().map(Note::new).collect();
         MidiFileSong {
+            path: PathBuf::new(),
             filename: "test.mid".to_string(),
             notes,
             index: 0,
