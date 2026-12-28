@@ -207,7 +207,7 @@ impl TrainerApp {
             }
         };
         if let (Some((notes, bpm)), Some(stage)) = (piece, stage) {
-            self.practice = Practice::new(notes, bpm);
+            self.practice = Practice::new(notes, bpm, self.config.timing_margins());
             if let Some(p) = &mut self.practice {
                 p.restore(stage);
             }
@@ -331,7 +331,7 @@ impl TrainerApp {
 
     fn start_practice(&mut self) {
         let (notes, bpm) = self.song.practice_piece();
-        self.practice = Practice::new(notes, bpm);
+        self.practice = Practice::new(notes, bpm, self.config.timing_margins());
         self.load_page();
     }
 

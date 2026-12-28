@@ -4,18 +4,36 @@ use std::ops::Range;
 use std::time::Instant;
 
 /// The timed stages: speed as a percentage of the piece's own tempo, and how far
-/// off a note may be as a percentage of the time since the previous note.
+/// the timing margin has moved from its loosest (0) to its strictest value (100).
 /// Speed goes up first, and then the timing at full speed gets stricter.
 const TIMED_STEPS: [(u8, u8); 8] = [
-    (50, 35),
-    (60, 35),
-    (70, 30),
-    (80, 30),
-    (90, 25),
-    (100, 25),
-    (100, 20),
-    (100, 15),
+    (50, 0),
+    (60, 0),
+    (70, 25),
+    (80, 25),
+    (90, 50),
+    (100, 50),
+    (100, 75),
+    (100, 100),
 ];
+
+/// How far off a note may be in the first and in the last timed stage, as a
+/// percentage of the time since the previous note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingMargins {
+    pub start: u8,
+    pub end: u8,
+}
+
+impl TimingMargins {
+    /// Margin when `progress` percent of the way from `start` to `end`.
+    fn at(self, progress: u8) -> u8 {
+        let mix = u32::from(self.start) * u32::from(100 - progress)
+            + u32::from(self.end) * u32::from(progress);
+        // An average of two u8 values always fits.
+        u8::try_from((mix + 50) / 100).unwrap_or(u8::MAX)
+    }
+}
 
 /// The margin for a quarter note also limits other notes: short ones get at
 /// least half of it, and long ones at most one and a half times as much.
@@ -90,6 +108,7 @@ pub struct Practice {
     complete: bool,
     /// Full-speed tempo in quarter notes per minute.
     full_bpm: f32,
+    margins: TimingMargins,
     /// Index into `TIMED_STEPS` during the timed stages.
     timed_step: Option<usize>,
     /// The chord played last in this run and when its first note was played.
@@ -98,7 +117,7 @@ pub struct Practice {
 
 impl Practice {
     /// `notes` must be in playing order.  Returns `None` if there are none.
-    pub fn new(notes: Vec<Note>, full_bpm: f32) -> Option<Self> {
+    pub fn new(notes: Vec<Note>, full_bpm: f32, margins: TimingMargins) -> Option<Self> {
         let mut bars: Vec<Range<usize>> = Vec::new();
         for (i, note) in notes.iter().enumerate() {
             match bars.last_mut() {
@@ -114,6 +133,7 @@ impl Practice {
             pos: 0,
             complete: false,
             full_bpm,
+            margins,
             timed_step: None,
             last_played: None,
         })
@@ -337,7 +357,8 @@ impl Practice {
     /// Allowed timing error as a percentage of the time between two notes, or
     /// `None` while only the notes count.
     pub fn margin_pct(&self) -> Option<u8> {
-        self.timed_step.map(|step| TIMED_STEPS[step].1)
+        self.timed_step
+            .map(|step| self.margins.at(TIMED_STEPS[step].1))
     }
 
     /// Notes that the current note was played, so the next one can be timed.
@@ -404,6 +425,8 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    const MARGINS: TimingMargins = TimingMargins { start: 35, end: 15 };
+
     /// One note per entry, given as `(midi, bar)`.
     fn practice(notes: &[(u8, usize)]) -> Practice {
         let notes = notes
@@ -416,7 +439,7 @@ mod tests {
                 ..Note::new(midi)
             })
             .collect();
-        Practice::new(notes, 120.0).unwrap()
+        Practice::new(notes, 120.0, MARGINS).unwrap()
     }
 
     fn midis(p: &Practice) -> Vec<u8> {
@@ -429,7 +452,7 @@ mod tests {
 
     #[test]
     fn no_notes_gives_no_practice() {
-        assert!(Practice::new(Vec::new(), 120.0).is_none());
+        assert!(Practice::new(Vec::new(), 120.0, MARGINS).is_none());
     }
 
     #[test]
@@ -640,6 +663,18 @@ mod tests {
     }
 
     #[test]
+    fn timing_margins_can_be_chosen() {
+        let margins = TimingMargins { start: 50, end: 10 };
+        let mut p = Practice::new(vec![Note::new(60)], 120.0, margins).unwrap();
+        let mut seen = Vec::new();
+        while p.has_next_stage() {
+            p.next_level();
+            seen.push(p.margin_pct().unwrap());
+        }
+        assert_eq!(seen, vec![50, 50, 40, 40, 30, 30, 20, 10]);
+    }
+
+    #[test]
     fn untimed_stages_never_count_as_late() {
         let mut p = practice(&[(60, 0), (62, 0)]);
         let t0 = Instant::now();
@@ -669,7 +704,8 @@ mod tests {
             onset: 1,
             ..Note::new(72)
         };
-        let mut p = Practice::new(vec![chord(60), chord(64), chord(67), after], 120.0).unwrap();
+        let mut p =
+            Practice::new(vec![chord(60), chord(64), chord(67), after], 120.0, MARGINS).unwrap();
         assert!(!p.bring_forward(72));
         assert!(p.bring_forward(67));
         assert_eq!(midis(&p), vec![67, 60, 64, 72]);

@@ -46,7 +46,7 @@ Press **P** to learn the loaded MIDI file in stages:
 
 1. Every bar on its own
 2. Every pair of neighbouring bars (1–2, 2–3, …), then every group of three, and so on up to the whole piece
-3. The whole piece in time, at 50% of its own tempo and then 10% faster each time, up to full tempo. The allowed timing error shrinks along the way from 35% to 25% of the time between notes, and then to 20% and 15% at full tempo
+3. The whole piece in time, at 50% of its own tempo and then 10% faster each time, up to full tempo. The allowed timing error shrinks along the way from 35% to 25% of the time between notes, and then to 20% and 15% at full tempo. You can [change how tight it is](#practice-timing)
 
 The header shows where you are in the whole process:
 
@@ -148,9 +148,13 @@ On first launch a config file is written to `~/.config/midi-staff-trainer/config
 midi_low = 41   # F2 — lowest note your keyboard can send
 midi_high = 72  # C5 — highest note your keyboard can send
 midi_port = "A-PRO 1"  # substring of MIDI port name to connect to
+timing_margin_start = 35  # allowed timing error in the first timed practice stage, in %
+timing_margin_end = 15    # allowed timing error in the last timed practice stage, in %
 ```
 
 Set `midi_low` and `midi_high` to the actual physical range of your keyboard using [MIDI note numbers](https://en.wikipedia.org/wiki/Scientific_pitch_notation) (middle C = 60). If `midi_port` is not set, the first available port is used automatically.
+
+If the file has an error, the app prints it in the terminal and uses the default settings until you correct it.
 
 Common keyboard ranges:
 
@@ -161,6 +165,14 @@ Common keyboard ranges:
 | 49   | 48 (C3) | 84 (C6) | Arturia MiniLab |
 | 61   | 36 (C2) | 96 (C7) | Alesis Q61 |
 | 88   | 21 (A0) | 108 (C8) | full piano |
+
+### Practice timing
+
+The two `timing_margin` settings set how closely you have to keep time in [bar-by-bar practice](#bar-by-bar-practice). Each is a percentage of the time between two notes, from 1 to 99, and lower is stricter. At 60 BPM, 15% lets a quarter note come up to 0.15 seconds early or late.
+
+The margin moves from `timing_margin_start` to `timing_margin_end` as you go through the timed stages. Set both to the same number to keep it constant. Notes always get at least 0.05 seconds, however strict the settings are.
+
+A config file from an older version does not have these settings. Add the two lines to change them, then restart the app.
 
 ## Architecture
 
