@@ -17,6 +17,12 @@ const DIATONIC_STEPS: [i32; 12] = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
 pub struct Note {
     pub midi: u8,
     pub beats: f32,
+    /// Bar the note is in, counted from 0.
+    pub bar: usize,
+    /// Notes with the same `onset` form a chord.
+    pub onset: usize,
+    /// When the note begins, in quarter notes from the start of the piece.
+    pub start: f32,
 }
 
 // Equality and ordering are pitch-only: two C4s of different lengths are the
@@ -39,13 +45,14 @@ impl Note {
     /// Construct a quarter-note pitch from a raw MIDI note number.
     #[inline]
     pub fn new(midi: u8) -> Self {
-        Self { midi, beats: 1.0 }
+        Self::with_beats(midi, 1.0)
     }
 
-    /// Construct a note with an explicit duration in beats.
+    /// Construct a note with an explicit duration in beats, at the very start
+    /// of a piece.
     #[inline]
     pub fn with_beats(midi: u8, beats: f32) -> Self {
-        Self { midi, beats }
+        Self { midi, beats, bar: 0, onset: 0, start: 0.0 }
     }
 
     /// Letter name of the pitch class, e.g. `"C"`, `"F#"`.

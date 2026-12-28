@@ -42,7 +42,30 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 - Note durations (whole/half/quarter/eighth/sixteenth) preserved from the file
 - Time signature read from the file
 
+### Bar-by-bar practice
+Press **P** to learn the loaded MIDI file in stages:
+
+1. Every bar on its own
+2. Every pair of neighbouring bars (1–2, 2–3, …), then every group of three, and so on up to the whole piece
+3. The whole piece in time, at 50% of its own tempo and then 10% faster each time, up to full tempo. The allowed timing error shrinks along the way from 35% to 25% of the time between notes, and then to 20% and 15% at full tempo
+
+The header shows where you are in the whole process:
+
+- The current stage out of all stages and what to play, such as `Practice 6/18: bars 2–3`
+- The part you are in and how far along it is, such as `Part 1 of 2, notes only: 2 bars at a time (2 of 3)`
+- A progress bar with one segment for each number of bars, then, after a gap, one for each timed step. Green segments are behind you, the gold one is where you are, and grey ones are still to come. Stages you skip also count as behind you
+
+How it works:
+
+- One run without mistakes completes a stage; any mistake goes back to the start of the current stage
+- Stages 1 and 2 only check the notes, so take all the time you need
+- In stage 3 the first note starts the clock, and a moving line shows when to play the next one. Notes played too early or too late count as mistakes
+- The notes of a chord may be played in any order
+- **<** and **>** move one stage back or on; **<<** and **>>** change the number of bars, or the timed stage
+- Without a MIDI file, practice uses a new random piece of 4 bars, with a full tempo of 80 BPM
+
 ### General
+- The tempo you are playing at, in quarter notes per minute, is shown at the top right of the staff
 - Score tracking (correct / total attempts, accuracy %)
 - Restart current song/session: **Ctrl+R** or the Restart button
 - All state persisted in `~/.cache/midi-staff-trainer/state.toml`
@@ -54,7 +77,8 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 | **R** | Set training range (random mode) |
 | **Ctrl+R** | Restart current song / session |
 | **K** | Toggle piano keyboard display |
-| **Esc** | Cancel range-setting |
+| **P** | Start / leave bar-by-bar practice |
+| **Esc** | Cancel range-setting, leave practice, or exit the song |
 
 ## Requirements
 
@@ -134,6 +158,8 @@ Common keyboard ranges:
 |------|---------------|
 | `src/app.rs` | egui application — staff drawing, piano keyboard, MIDI polling, feedback state |
 | `src/song.rs` | `Song` enum unifying `RandomSong` and `MidiFileSong` — note delivery, restart, range |
+| `src/practice.rs` | `Practice` — stages of bar-by-bar practice, timing of notes |
+| `src/tempo.rs` | `PlayedTempo` — measures the tempo being played |
 | `src/staff.rs` | `Note` type — letter names, octaves, staff positions |
 | `src/scheduler.rs` | Leitner spaced-repetition scheduler — box levels, weighted draws, latency tracking |
 | `src/config.rs` | TOML config — load / save / defaults (`~/.config/…/config.toml`) |
