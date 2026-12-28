@@ -1,7 +1,7 @@
 use crate::{
     config::Config,
     midi::MidiReceiver,
-    practice::{Practice, Timing},
+    practice::{Overview, Practice, Timing},
     scheduler::{BOX_WEIGHTS, FAST_THRESHOLD_MS},
     song::{MidiFileSong, RandomSong, Song},
     staff::{Clef, Note},
@@ -762,6 +762,43 @@ impl TrainerApp {
     }
 }
 
+/// Shows how far the whole practice has come: one segment for each number of
+/// bars, then one for each timed step, each filled as far as it has been played.
+#[allow(clippy::cast_precision_loss)]
+fn draw_practice_overview(ui: &mut egui::Ui, overview: &Overview, complete: bool) {
+    const HEIGHT: f32 = 8.0;
+    /// Space between the notes-only part and the timed part.
+    const PART_GAP: f32 = 12.0;
+
+    let text = if complete { "Practice complete".to_string() } else { overview.describe() };
+    ui.horizontal(|ui| ui.label(text));
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), HEIGHT), egui::Sense::hover());
+    let levels = overview.note_levels + overview.timed_levels;
+    let width = (rect.width() - PART_GAP) / levels as f32;
+    // Long pieces have many narrow segments, which need narrower gaps.
+    let gap = (width * 0.2).min(2.0);
+    for level in 0..levels {
+        let part_offset = if level < overview.note_levels { 0.0 } else { PART_GAP };
+        let left = rect.left() + part_offset + level as f32 * width;
+        let segment = Rect::from_min_size(Pos2::new(left, rect.top()), egui::vec2(width - gap, HEIGHT));
+        let is_current = level == overview.level && !complete;
+        let base = if is_current { GOLD.gamma_multiply(0.35) } else { Color32::from_gray(70) };
+        ui.painter().rect_filled(segment, 1.0, base);
+        let (done, color) = if complete || level < overview.level {
+            (1.0, GREEN)
+        } else if is_current {
+            // Include the stage being played, so the current level always stands out.
+            ((overview.stage + 1) as f32 / overview.stages as f32, GOLD)
+        } else {
+            continue;
+        };
+        let filled = Rect::from_min_size(segment.min, egui::vec2(segment.width() * done, HEIGHT));
+        ui.painter().rect_filled(filled, 1.0, color);
+    }
+    response.on_hover_text("Left: notes only, with more bars at a time. Right: the whole piece in time.");
+}
+
 fn piano_is_black(midi: u8) -> bool {
     matches!(midi % 12, 1 | 3 | 6 | 8 | 10)
 }
@@ -1027,6 +1064,9 @@ impl eframe::App for TrainerApp {
 
                 if mode_state.is_none() {
                     ui.horizontal(|ui| self.practice_controls(ui));
+                    if let Some(p) = &self.practice {
+                        draw_practice_overview(ui, &p.overview(), p.is_complete());
+                    }
                 }
 
                 if let Some(ref s) = box_display {

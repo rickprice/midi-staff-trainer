@@ -23,6 +23,40 @@ pub enum Timing {
     Late,
 }
 
+/// Position in the whole practice.  A level is all stages with the same number
+/// of bars, or one timed stage.  `level` and `stage` count from 0.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Overview {
+    /// Levels that only check the notes, one for each number of bars.
+    pub note_levels: usize,
+    /// Timed levels, which follow the note levels.
+    pub timed_levels: usize,
+    pub level: usize,
+    /// Current stage within the level, out of `stages`.
+    pub stage: usize,
+    pub stages: usize,
+}
+
+impl Overview {
+    /// Describes the current level, such as
+    /// `Part 1 of 2, notes only: 2 bars at a time (3 of 7)`.
+    pub fn describe(&self) -> String {
+        if self.level >= self.note_levels {
+            let step = self.level - self.note_levels + 1;
+            return format!("Part 2 of 2, in time: step {step} of {}", self.timed_levels);
+        }
+        let bars = self.level + 1;
+        let size = if bars == self.note_levels {
+            return "Part 1 of 2, notes only: the whole piece".to_string();
+        } else if bars == 1 {
+            "1 bar".to_string()
+        } else {
+            format!("{bars} bars")
+        };
+        format!("Part 1 of 2, notes only: {size} at a time ({} of {})", self.stage + 1, self.stages)
+    }
+}
+
 /// Drills a piece in stages: every bar on its own, then every pair of
 /// neighbouring bars, then every group of three, and so on until the whole
 /// piece is played in one go.  A stage is passed by one run without mistakes.
@@ -176,6 +210,15 @@ impl Practice {
         let shorter: usize = (1..self.group).map(|g| bars - g + 1).sum();
         let timed = self.timed_step.map_or(0, |step| step + 1);
         (shorter + self.first + 1 + timed, bars * (bars + 1) / 2 + TIMED_STEPS.len())
+    }
+
+    /// Where the current stage is in the whole practice.
+    pub fn overview(&self) -> Overview {
+        let (level, stage, stages) = match self.timed_step {
+            Some(step) => (self.bars.len() + step, 0, 1),
+            None => (self.group - 1, self.first, self.bars.len() - self.group + 1),
+        };
+        Overview { note_levels: self.bars.len(), timed_levels: TIMED_STEPS.len(), level, stage, stages }
     }
 
     /// Name of the current stage, such as `bar 3`, `bars 3–5` or
@@ -436,6 +479,25 @@ mod tests {
             })
             .collect();
         assert_eq!(results, vec![Timing::OnTime, Timing::Late]);
+    }
+
+    #[test]
+    fn overview_describes_the_position_in_the_whole_practice() {
+        let mut p = practice(&[(60, 0), (62, 1), (64, 2)]);
+        assert_eq!(p.overview().describe(), "Part 1 of 2, notes only: 1 bar at a time (1 of 3)");
+        p.next_level();
+        p.next_stage();
+        assert_eq!(
+            p.overview(),
+            Overview { note_levels: 3, timed_levels: 8, level: 1, stage: 1, stages: 2 }
+        );
+        assert_eq!(p.overview().describe(), "Part 1 of 2, notes only: 2 bars at a time (2 of 2)");
+        p.next_level();
+        assert_eq!(p.overview().describe(), "Part 1 of 2, notes only: the whole piece");
+        p.next_level();
+        p.next_level();
+        assert_eq!(p.overview().level, 4);
+        assert_eq!(p.overview().describe(), "Part 2 of 2, in time: step 2 of 8");
     }
 
     #[test]
