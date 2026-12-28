@@ -28,7 +28,7 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 - Playing the next note during the green flash immediately advances
 - Wrong answers flash red and prompt you to try again
 - The wrong note you played appears on the staff at its own pitch for ~1.5 s (red, crossed out, labelled with its name), next to the expected note, which turns green to show what you should have played
-- Notes played outside the active training range are identified without counting as an attempt
+- Wrong notes outside the active training range are shown on the staff the same way, without counting as an attempt, as long as they are at most two notes above or below a staff (E2 to A5, including middle C); notes further out are only named in the status line
 
 ### Random trainer
 - Configurable note range to match non-full-sized keyboards

@@ -176,6 +176,19 @@ impl TrainerApp {
         }
     }
 
+    /// A key outside the training range: never scored, but drawn on the staff
+    /// like any other wrong note as long as it lies close enough to a staff.
+    fn handle_out_of_range_note(&mut self, played: u8) {
+        // As in `handle_midi_note`: the player has already moved on from the
+        // note they just got right.
+        if matches!(self.feedback, Feedback::Correct(_)) {
+            self.advance_to_next();
+        }
+        let got = Note::new(played);
+        self.feedback = Feedback::OutOfRange(got);
+        self.last_key_result = got.is_near_staff().then(|| (played, false, Instant::now()));
+    }
+
     fn handle_range_key(&mut self, midi: u8) {
         if let AppMode::SettingRange(ref mut keys) = self.mode
             && !keys.contains(&midi) {
@@ -347,7 +360,7 @@ impl TrainerApp {
                 Ordering::Less => Color32::from_gray(80),
                 Ordering::Equal => match self.feedback {
                     Feedback::Correct(_) => GREEN,
-                    Feedback::Wrong { .. } if wrong_ghost.is_some() => GREEN,
+                    Feedback::Wrong { .. } | Feedback::OutOfRange(_) if wrong_ghost.is_some() => GREEN,
                     Feedback::Wrong { .. } => RED,
                     Feedback::Waiting | Feedback::OutOfRange(_) => GOLD,
                 },
@@ -634,7 +647,7 @@ impl eframe::App for TrainerApp {
             } else if self.song.in_range(note) {
                 self.handle_midi_note(note);
             } else {
-                self.feedback = Feedback::OutOfRange(Note::new(note));
+                self.handle_out_of_range_note(note);
             }
         }
 
