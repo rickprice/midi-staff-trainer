@@ -117,6 +117,20 @@ impl Note {
         self.staff_position() + 12
     }
 
+    /// Whether this note lies on the grand staff or at most two staff
+    /// positions beyond either staff: E2 (two below the bass staff) up to A5
+    /// (two above the treble staff). Middle C, two positions from both
+    /// staves, is included. Accidentals count as the natural below them.
+    #[must_use]
+    #[inline]
+    pub fn is_near_staff(self) -> bool {
+        const BOTTOM_LINE: i32 = 2;
+        const TOP_LINE: i32 = 10;
+        const MARGIN: i32 = 2;
+        self.bass_staff_position() >= BOTTOM_LINE - MARGIN
+            && self.staff_position() <= TOP_LINE + MARGIN
+    }
+
     /// Which clef a grand staff should place this note on.
     /// Middle C (C4) and above go to the treble staff; everything below goes
     /// to the bass staff.
@@ -268,6 +282,16 @@ mod tests {
                 Note::new(midi + 12).is_accidental(),
                 "Accidental pattern should repeat at MIDI {midi}",
             );
+        }
+    }
+
+    // ── Note::is_near_staff ──────────────────────────────────────────────────
+
+    #[test]
+    fn near_staff_spans_e2_to_a5() {
+        for midi in 0u8..=127 {
+            // E2 = 40, A5 = 81; A#5 = 82 is drawn at A5's position.
+            assert_eq!(Note::new(midi).is_near_staff(), (40..=82).contains(&midi), "MIDI {midi}");
         }
     }
 

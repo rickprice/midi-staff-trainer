@@ -355,6 +355,19 @@ impl TrainerApp {
         }
     }
 
+    /// A key outside the training range: never scored, but drawn on the staff
+    /// like any other wrong note as long as it lies close enough to a staff.
+    fn handle_out_of_range_note(&mut self, played: u8) {
+        // As in `handle_midi_note`: the player has already moved on from the
+        // note they just got right.
+        if matches!(self.feedback, Feedback::Correct(_)) {
+            self.advance_to_next();
+        }
+        let got = Note::new(played);
+        self.feedback = Feedback::OutOfRange(got);
+        self.last_key_result = got.is_near_staff().then(|| (played, false, Instant::now()));
+    }
+
     fn handle_range_key(&mut self, midi: u8) {
         if let AppMode::SettingRange(ref mut keys) = self.mode
             && !keys.contains(&midi)
@@ -552,7 +565,7 @@ impl TrainerApp {
                 Ordering::Less => Color32::from_gray(80),
                 Ordering::Equal => match self.feedback {
                     Feedback::Correct(_) => GREEN,
-                    Feedback::Wrong { .. } if wrong_ghost.is_some() => GREEN,
+                    Feedback::Wrong { .. } | Feedback::OutOfRange(_) if wrong_ghost.is_some() => GREEN,
                     Feedback::Wrong { .. } => RED,
                     Feedback::Waiting | Feedback::OutOfRange(_) => GOLD,
                     Feedback::OffBeat { .. } => RED,
@@ -1064,7 +1077,7 @@ impl eframe::App for TrainerApp {
                 // In practice every wrong key is a mistake, wherever it is.
                 self.handle_midi_note(note, Instant::now());
             } else {
-                self.feedback = Feedback::OutOfRange(Note::new(note));
+                self.handle_out_of_range_note(note);
             }
         }
 
@@ -1412,6 +1425,43 @@ impl eframe::App for TrainerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Notes outside the training range ──────────────────────────────────────
+
+    fn shown_wrong_note(app: &TrainerApp) -> Option<u8> {
+        wrong_flash_note(app.last_key_result, Instant::now())
+    }
+
+    #[test]
+    fn out_of_range_note_near_a_staff_is_shown_but_not_scored() {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        app.handle_out_of_range_note(81); // A5
+        assert_eq!(shown_wrong_note(&app), Some(81));
+        assert!(matches!(app.feedback, Feedback::OutOfRange(_)));
+        assert_eq!(app.score.attempts, 0);
+        // Too far from the staff: only named, and it replaces the note above.
+        app.handle_out_of_range_note(83); // B5
+        assert_eq!(shown_wrong_note(&app), None);
+        assert!(matches!(app.feedback, Feedback::OutOfRange(_)));
+    }
+
+    #[test]
+    fn out_of_range_note_after_a_correct_one_moves_on_first() {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        app.handle_midi_note(app.current_note.midi, Instant::now());
+        app.handle_out_of_range_note(81);
+        assert_eq!(app.page_cursor, 1);
+        assert!(app.correct_at.is_none(), "the wrong note must not be cut short");
+        assert_eq!(shown_wrong_note(&app), Some(81));
+    }
+
+    #[test]
+    fn practice_shows_a_wrong_note_outside_the_range_as_a_mistake() {
+        let mut app = practising_app();
+        app.handle_midi_note(81, Instant::now());
+        assert_eq!(shown_wrong_note(&app), Some(81));
+        assert!(app.mistake_at.is_some());
+    }
 
     // ── Practice ──────────────────────────────────────────────────────────────
 
