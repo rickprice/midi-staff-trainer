@@ -40,7 +40,12 @@ impl MidiReceiver {
                 move |_stamp, msg, ()| {
                     // Note-on (status 0x9n) with velocity > 0.
                     if msg.len() >= 3 && (msg[0] & 0xF0) == 0x90 && msg[2] > 0 {
-                        eprintln!("MIDI note: {} / {} (velocity {})", msg[1], Note::new(msg[1]), msg[2]);
+                        eprintln!(
+                            "MIDI note: {} / {} (velocity {})",
+                            msg[1],
+                            Note::new(msg[1]),
+                            msg[2]
+                        );
                         let _ = tx.send(msg[1]);
                         ctx.request_repaint();
                     }
@@ -50,13 +55,19 @@ impl MidiReceiver {
             .map_err(|e| e.to_string())?;
 
         eprintln!("Connected to MIDI port: {port_name}");
-        Ok(Self { rx, port_name, _conn: conn })
+        Ok(Self {
+            rx,
+            port_name,
+            _conn: conn,
+        })
     }
 
     /// List the names of all currently available MIDI input ports.
     #[must_use]
     pub fn list_ports() -> Vec<String> {
-        let Ok(input) = MidiInput::new("midi-staff-trainer-list") else { return vec![] };
+        let Ok(input) = MidiInput::new("midi-staff-trainer-list") else {
+            return vec![];
+        };
         input
             .ports()
             .iter()

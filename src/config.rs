@@ -67,7 +67,7 @@ mod tests {
     #[test]
     fn default_midi_range() {
         let cfg = Config::default();
-        assert_eq!(cfg.midi_low, 41);  // F2
+        assert_eq!(cfg.midi_low, 41); // F2
         assert_eq!(cfg.midi_high, 72); // C5
     }
 
@@ -79,7 +79,10 @@ mod tests {
     #[test]
     fn default_range_is_valid() {
         let cfg = Config::default();
-        assert!(cfg.midi_low < cfg.midi_high, "midi_low must be less than midi_high");
+        assert!(
+            cfg.midi_low < cfg.midi_high,
+            "midi_low must be less than midi_high"
+        );
     }
 
     // ── TOML round-trip ───────────────────────────────────────────────────────
@@ -98,7 +101,10 @@ mod tests {
 
     #[test]
     fn roundtrip_none_port() {
-        let original = Config { midi_port: None, ..Config::default() };
+        let original = Config {
+            midi_port: None,
+            ..Config::default()
+        };
         let text = toml::to_string_pretty(&original).expect("serialise");
         let restored: Config = toml::from_str(&text).expect("deserialise");
         assert_eq!(restored.midi_port, None);
@@ -137,7 +143,11 @@ midi_port = "Alesis Q88"
 
     #[test]
     fn min_max_midi_values_survive_roundtrip() {
-        let cfg = Config { midi_low: 0, midi_high: 127, midi_port: None };
+        let cfg = Config {
+            midi_low: 0,
+            midi_high: 127,
+            midi_port: None,
+        };
         let text = toml::to_string_pretty(&cfg).expect("serialise");
         let restored: Config = toml::from_str(&text).expect("deserialise");
         assert_eq!(restored.midi_low, 0);

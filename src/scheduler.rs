@@ -9,7 +9,7 @@ pub const BOX_WEIGHTS: [f32; 5] = [10.0, 6.0, 3.0, 1.5, 0.5];
 pub const FAST_THRESHOLD_MS: u64 = 1500;
 
 pub struct NoteState {
-    pub box_level: u8,          // 0–4; all notes start at 0
+    pub box_level: u8, // 0–4; all notes start at 0
     pub last_seen: Option<Instant>,
     // Reserved for future ease / interval fields (e.g. SM-2 easiness factor).
 }
@@ -23,9 +23,20 @@ impl Scheduler {
     pub fn new(low: u8, high: u8) -> Self {
         let states = natural_notes_in_range(low, high)
             .into_iter()
-            .map(|m| (m, NoteState { box_level: 0, last_seen: None }))
+            .map(|m| {
+                (
+                    m,
+                    NoteState {
+                        box_level: 0,
+                        last_seen: None,
+                    },
+                )
+            })
             .collect();
-        Self { states, last_note: None }
+        Self {
+            states,
+            last_note: None,
+        }
     }
 
     /// Pick the next note via weighted random draw, never repeating the last
@@ -37,7 +48,8 @@ impl Scheduler {
 
         let mut candidates: Vec<u8> = self.states.keys().copied().collect();
         if candidates.len() > 1
-            && let Some(last) = self.last_note {
+            && let Some(last) = self.last_note
+        {
             candidates.retain(|&m| m != last);
         }
 
@@ -72,7 +84,8 @@ impl Scheduler {
     /// Correct answer: advance one box if fast, stay put if slow.
     pub fn record_correct(&mut self, midi: u8, latency: Duration) {
         if let Some(state) = self.states.get_mut(&midi)
-            && latency.as_millis() <= u128::from(FAST_THRESHOLD_MS) {
+            && latency.as_millis() <= u128::from(FAST_THRESHOLD_MS)
+        {
             state.box_level = (state.box_level + 1).min(4);
         }
     }
@@ -103,16 +116,23 @@ impl Scheduler {
 mod tests {
     use super::*;
 
-    fn fast() -> Duration { Duration::from_millis(100) }
-    fn slow() -> Duration { Duration::from_millis(FAST_THRESHOLD_MS + 1) }
+    fn fast() -> Duration {
+        Duration::from_millis(100)
+    }
+    fn slow() -> Duration {
+        Duration::from_millis(FAST_THRESHOLD_MS + 1)
+    }
 
     // ── Scheduler::new ────────────────────────────────────────────────────────
 
     #[test]
     fn new_tracks_only_natural_notes() {
         let sched = Scheduler::new(60, 72);
-        for (&midi, _) in &sched.states {
-            assert!(!Note::new(midi).is_accidental(), "MIDI {midi} should be natural");
+        for &midi in sched.states.keys() {
+            assert!(
+                !Note::new(midi).is_accidental(),
+                "MIDI {midi} should be natural"
+            );
         }
     }
 
@@ -176,13 +196,22 @@ mod tests {
 
     #[test]
     fn pick_next_always_returns_natural_note() {
-        let naturals: std::collections::HashSet<u8> =
-            crate::staff::natural_notes_in_range(60, 72).into_iter().collect();
+        let naturals: std::collections::HashSet<u8> = crate::staff::natural_notes_in_range(60, 72)
+            .into_iter()
+            .collect();
         let mut sched = Scheduler::new(60, 72);
         for _ in 0..50 {
             let note = sched.pick_next();
-            assert!(!Note::new(note.midi).is_accidental(), "MIDI {} is accidental", note.midi);
-            assert!(naturals.contains(&note.midi), "MIDI {} not in expected set", note.midi);
+            assert!(
+                !Note::new(note.midi).is_accidental(),
+                "MIDI {} is accidental",
+                note.midi
+            );
+            assert!(
+                naturals.contains(&note.midi),
+                "MIDI {} not in expected set",
+                note.midi
+            );
         }
     }
 
@@ -192,7 +221,10 @@ mod tests {
         let mut last = sched.pick_next().midi;
         for _ in 0..100 {
             let next = sched.pick_next().midi;
-            assert_ne!(next, last, "pick_next repeated the same note twice in a row");
+            assert_ne!(
+                next, last,
+                "pick_next repeated the same note twice in a row"
+            );
             last = next;
         }
     }
@@ -399,7 +431,11 @@ mod tests {
         let mut other_picks = 0usize;
         for _ in 0..500 {
             let note = sched.pick_next();
-            if note.midi == 60 { c4_picks += 1; } else { other_picks += 1; }
+            if note.midi == 60 {
+                c4_picks += 1;
+            } else {
+                other_picks += 1;
+            }
         }
         assert!(
             other_picks > c4_picks * 5,

@@ -28,17 +28,25 @@ pub struct Note {
 // Equality and ordering are pitch-only: two C4s of different lengths are the
 // same note for the purpose of answer-checking, sorting, and hash-keying.
 impl PartialEq for Note {
-    fn eq(&self, other: &Self) -> bool { self.midi == other.midi }
+    fn eq(&self, other: &Self) -> bool {
+        self.midi == other.midi
+    }
 }
 impl Eq for Note {}
 impl PartialOrd for Note {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 impl Ord for Note {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering { self.midi.cmp(&other.midi) }
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.midi.cmp(&other.midi)
+    }
 }
 impl std::hash::Hash for Note {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.midi.hash(state); }
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.midi.hash(state);
+    }
 }
 
 impl Note {
@@ -52,7 +60,13 @@ impl Note {
     /// of a piece.
     #[inline]
     pub fn with_beats(midi: u8, beats: f32) -> Self {
-        Self { midi, beats, bar: 0, onset: 0, start: 0.0 }
+        Self {
+            midi,
+            beats,
+            bar: 0,
+            onset: 0,
+            start: 0.0,
+        }
     }
 
     /// Letter name of the pitch class, e.g. `"C"`, `"F#"`.
@@ -109,7 +123,11 @@ impl Note {
     #[must_use]
     #[inline]
     pub fn clef(self) -> Clef {
-        if self.midi >= 60 { Clef::Treble } else { Clef::Bass }
+        if self.midi >= 60 {
+            Clef::Treble
+        } else {
+            Clef::Bass
+        }
     }
 }
 
@@ -135,7 +153,6 @@ pub fn natural_notes_in_range(low: u8, high: u8) -> Vec<u8> {
         .collect()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,8 +162,13 @@ mod tests {
     #[test]
     fn letter_natural_notes() {
         let cases = [
-            (60, "C"), (62, "D"), (64, "E"), (65, "F"),
-            (67, "G"), (69, "A"), (71, "B"),
+            (60, "C"),
+            (62, "D"),
+            (64, "E"),
+            (65, "F"),
+            (67, "G"),
+            (69, "A"),
+            (71, "B"),
         ];
         for (midi, expected) in cases {
             assert_eq!(Note::new(midi).letter(), expected, "MIDI {midi}");
@@ -155,9 +177,7 @@ mod tests {
 
     #[test]
     fn letter_accidentals_are_sharps() {
-        let cases = [
-            (61, "C#"), (63, "D#"), (66, "F#"), (68, "G#"), (70, "A#"),
-        ];
+        let cases = [(61, "C#"), (63, "D#"), (66, "F#"), (68, "G#"), (70, "A#")];
         for (midi, expected) in cases {
             assert_eq!(Note::new(midi).letter(), expected, "MIDI {midi}");
         }
@@ -179,20 +199,20 @@ mod tests {
 
     #[test]
     fn octave_c_notes_across_range() {
-        assert_eq!(Note::new(0).octave(), -1);  // C-1
-        assert_eq!(Note::new(12).octave(), 0);  // C0
-        assert_eq!(Note::new(24).octave(), 1);  // C1
-        assert_eq!(Note::new(36).octave(), 2);  // C2
-        assert_eq!(Note::new(48).octave(), 3);  // C3
-        assert_eq!(Note::new(72).octave(), 5);  // C5
-        assert_eq!(Note::new(84).octave(), 6);  // C6
-        assert_eq!(Note::new(96).octave(), 7);  // C7
+        assert_eq!(Note::new(0).octave(), -1); // C-1
+        assert_eq!(Note::new(12).octave(), 0); // C0
+        assert_eq!(Note::new(24).octave(), 1); // C1
+        assert_eq!(Note::new(36).octave(), 2); // C2
+        assert_eq!(Note::new(48).octave(), 3); // C3
+        assert_eq!(Note::new(72).octave(), 5); // C5
+        assert_eq!(Note::new(84).octave(), 6); // C6
+        assert_eq!(Note::new(96).octave(), 7); // C7
     }
 
     #[test]
     fn octave_non_c_notes() {
-        assert_eq!(Note::new(69).octave(), 4);  // A4  (69/12=5, 5-1=4)
-        assert_eq!(Note::new(71).octave(), 4);  // B4
+        assert_eq!(Note::new(69).octave(), 4); // A4  (69/12=5, 5-1=4)
+        assert_eq!(Note::new(71).octave(), 4); // B4
         assert_eq!(Note::new(127).octave(), 9); // G9
     }
 
@@ -223,14 +243,20 @@ mod tests {
     #[test]
     fn natural_notes_are_not_accidental() {
         for midi in [48u8, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72] {
-            assert!(!Note::new(midi).is_accidental(), "MIDI {midi} should be natural");
+            assert!(
+                !Note::new(midi).is_accidental(),
+                "MIDI {midi} should be natural"
+            );
         }
     }
 
     #[test]
     fn sharp_notes_are_accidental() {
         for midi in [49u8, 51, 54, 56, 58, 61, 63, 66, 68, 70, 73] {
-            assert!(Note::new(midi).is_accidental(), "MIDI {midi} should be accidental");
+            assert!(
+                Note::new(midi).is_accidental(),
+                "MIDI {midi} should be accidental"
+            );
         }
     }
 
@@ -255,10 +281,10 @@ mod tests {
     #[test]
     fn staff_position_treble_staff_lines() {
         // From bottom: E4 (line 1) = pos 2, G4 = 4, B4 = 6, D5 = 8, F5 = 10
-        assert_eq!(Note::new(64).staff_position(), 2);  // E4
-        assert_eq!(Note::new(67).staff_position(), 4);  // G4
-        assert_eq!(Note::new(71).staff_position(), 6);  // B4
-        assert_eq!(Note::new(74).staff_position(), 8);  // D5
+        assert_eq!(Note::new(64).staff_position(), 2); // E4
+        assert_eq!(Note::new(67).staff_position(), 4); // G4
+        assert_eq!(Note::new(71).staff_position(), 6); // B4
+        assert_eq!(Note::new(74).staff_position(), 8); // D5
         assert_eq!(Note::new(77).staff_position(), 10); // F5
     }
 
@@ -273,7 +299,7 @@ mod tests {
 
     #[test]
     fn staff_position_below_staff() {
-        assert_eq!(Note::new(62).staff_position(), 1);  // D4 — space below bottom line
+        assert_eq!(Note::new(62).staff_position(), 1); // D4 — space below bottom line
         assert_eq!(Note::new(59).staff_position(), -1); // B3
         assert_eq!(Note::new(57).staff_position(), -2); // A3
         assert_eq!(Note::new(55).staff_position(), -3); // G3
@@ -294,10 +320,10 @@ mod tests {
 
     #[test]
     fn bass_staff_position_lines() {
-        assert_eq!(Note::new(43).bass_staff_position(), 2);  // G2 — bottom line
-        assert_eq!(Note::new(47).bass_staff_position(), 4);  // B2
-        assert_eq!(Note::new(50).bass_staff_position(), 6);  // D3 — middle line
-        assert_eq!(Note::new(53).bass_staff_position(), 8);  // F3
+        assert_eq!(Note::new(43).bass_staff_position(), 2); // G2 — bottom line
+        assert_eq!(Note::new(47).bass_staff_position(), 4); // B2
+        assert_eq!(Note::new(50).bass_staff_position(), 6); // D3 — middle line
+        assert_eq!(Note::new(53).bass_staff_position(), 8); // F3
         assert_eq!(Note::new(57).bass_staff_position(), 10); // A3 — top line
     }
 
@@ -311,8 +337,8 @@ mod tests {
     #[test]
     fn clef_splits_at_middle_c() {
         assert_eq!(Note::new(60).clef(), Clef::Treble); // C4
-        assert_eq!(Note::new(59).clef(), Clef::Bass);   // B3
-        assert_eq!(Note::new(41).clef(), Clef::Bass);   // F2
+        assert_eq!(Note::new(59).clef(), Clef::Bass); // B3
+        assert_eq!(Note::new(41).clef(), Clef::Bass); // F2
         assert_eq!(Note::new(84).clef(), Clef::Treble); // C6
     }
 
@@ -340,7 +366,11 @@ mod tests {
         for root in [48u8, 50, 52, 53, 55, 57, 59] {
             let low = Note::new(root).staff_position();
             let high = Note::new(root + 12).staff_position();
-            assert_eq!(high - low, 7, "Octave should span 7 diatonic steps (root MIDI {root})");
+            assert_eq!(
+                high - low,
+                7,
+                "Octave should span 7 diatonic steps (root MIDI {root})"
+            );
         }
     }
 
@@ -451,5 +481,4 @@ mod tests {
         assert!(Note::new(1).is_accidental()); // C#-1
         assert_eq!(natural_notes_in_range(1, 1), Vec::<u8>::new());
     }
-
 }

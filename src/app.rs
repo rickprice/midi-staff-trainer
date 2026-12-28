@@ -8,7 +8,9 @@ use crate::{
     state::AppState,
     tempo::PlayedTempo,
 };
-use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke};
+use egui::{
+    Color32, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke,
+};
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
@@ -71,10 +73,16 @@ impl Score {
 enum Feedback {
     Waiting,
     Correct(Note),
-    Wrong { expected: Note, got: Note },
+    Wrong {
+        expected: Note,
+        got: Note,
+    },
     OutOfRange(Note),
     /// Right note, wrong moment (timed practice only).
-    OffBeat { note: Note, early: bool },
+    OffBeat {
+        note: Note,
+        early: bool,
+    },
 }
 
 impl TrainerApp {
@@ -93,13 +101,14 @@ impl TrainerApp {
 
         let config = Config::load();
         let app_state = AppState::load();
-        let (midi, midi_port_name, midi_error) = match MidiReceiver::connect(config.midi_port.as_deref(), cc.egui_ctx.clone()) {
-            Ok(r) => {
-                let name = r.port_name.clone();
-                (Some(r), Some(name), None)
-            }
-            Err(e) => (None, None, Some(e)),
-        };
+        let (midi, midi_port_name, midi_error) =
+            match MidiReceiver::connect(config.midi_port.as_deref(), cc.egui_ctx.clone()) {
+                Ok(r) => {
+                    let name = r.port_name.clone();
+                    (Some(r), Some(name), None)
+                }
+                Err(e) => (None, None, Some(e)),
+            };
         Self {
             midi,
             midi_port_name,
@@ -140,15 +149,21 @@ impl TrainerApp {
     }
 
     fn peek_notes(&self, count: usize) -> Vec<Note> {
-        self.practice.as_ref().map_or_else(|| self.song.peek(count), |p| p.peek(count))
+        self.practice
+            .as_ref()
+            .map_or_else(|| self.song.peek(count), |p| p.peek(count))
     }
 
     fn progress(&self) -> Option<(usize, usize)> {
-        self.practice.as_ref().map_or_else(|| self.song.progress(), |p| Some(p.progress()))
+        self.practice
+            .as_ref()
+            .map_or_else(|| self.song.progress(), |p| Some(p.progress()))
     }
 
     fn is_complete(&self) -> bool {
-        self.practice.as_ref().map_or_else(|| self.song.is_complete(), Practice::is_complete)
+        self.practice
+            .as_ref()
+            .map_or_else(|| self.song.is_complete(), Practice::is_complete)
     }
 
     fn advance_to_next(&mut self) {
@@ -259,7 +274,8 @@ impl TrainerApp {
             return;
         }
         if let Some(p) = &mut self.practice
-            && p.bring_forward(played) {
+            && p.bring_forward(played)
+        {
             // The order within the chord may have changed: redraw what is left of it.
             let rest = p.peek(self.page.len() - self.page_cursor);
             self.page.splice(self.page_cursor.., rest);
@@ -276,13 +292,17 @@ impl TrainerApp {
             self.note_mistake(now);
             return;
         }
-        let timing = self.practice.as_ref().map_or(Timing::OnTime, |p| p.timing(now));
+        let timing = self
+            .practice
+            .as_ref()
+            .map_or(Timing::OnTime, |p| p.timing(now));
         if timing != Timing::OnTime {
             self.miss_beat(timing == Timing::Early, now);
             return;
         }
-        let latency = self.note_shown_at
-            .map_or(Duration::from_secs(99), |t| now.saturating_duration_since(t));
+        let latency = self.note_shown_at.map_or(Duration::from_secs(99), |t| {
+            now.saturating_duration_since(t)
+        });
         self.song.record_correct(played, latency);
         self.score.correct += 1;
         self.played_tempo.record(&self.current_note, now);
@@ -300,7 +320,10 @@ impl TrainerApp {
     }
 
     fn miss_beat(&mut self, early: bool, now: Instant) {
-        self.feedback = Feedback::OffBeat { note: self.current_note, early };
+        self.feedback = Feedback::OffBeat {
+            note: self.current_note,
+            early,
+        };
         self.last_key_result = None;
         self.note_mistake(now);
     }
@@ -322,7 +345,11 @@ impl TrainerApp {
         }) {
             self.change_stage(Practice::restart_stage);
         } else if matches!(self.feedback, Feedback::Waiting)
-            && self.practice.as_ref().is_some_and(|p| p.timing(now) == Timing::Late) {
+            && self
+                .practice
+                .as_ref()
+                .is_some_and(|p| p.timing(now) == Timing::Late)
+        {
             self.score.attempts += 1;
             self.miss_beat(false, now);
         }
@@ -330,13 +357,12 @@ impl TrainerApp {
 
     fn handle_range_key(&mut self, midi: u8) {
         if let AppMode::SettingRange(ref mut keys) = self.mode
-            && !keys.contains(&midi) {
+            && !keys.contains(&midi)
+        {
             keys.push(midi);
         }
         let result = if let AppMode::SettingRange(ref keys) = self.mode {
-            (keys.len() >= 2).then(|| {
-                (*keys.iter().min().unwrap(), *keys.iter().max().unwrap())
-            })
+            (keys.len() >= 2).then(|| (*keys.iter().min().unwrap(), *keys.iter().max().unwrap()))
         } else {
             None
         };
@@ -361,7 +387,10 @@ impl TrainerApp {
 
     fn exit_to_random(&mut self) {
         let low = self.app_state.training_low.unwrap_or(self.config.midi_low);
-        let high = self.app_state.training_high.unwrap_or(self.config.midi_high);
+        let high = self
+            .app_state
+            .training_high
+            .unwrap_or(self.config.midi_high);
         self.song = Song::Random(RandomSong::new(low, high, None));
         self.reset_page();
     }
@@ -384,7 +413,12 @@ impl TrainerApp {
         }
     }
 
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::too_many_lines)]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::too_many_lines
+    )]
     fn draw_staff(&self, painter: &Painter, rect: Rect) -> usize {
         let cx = rect.center().x;
         let overall_cy = rect.center().y;
@@ -427,8 +461,20 @@ impl TrainerApp {
         let ts_x = x0 + line_spacing * 3.4;
         let ts_font = FontId::proportional(line_spacing * 1.9);
         for staff_cy in [treble_cy, bass_cy] {
-            painter.text(Pos2::new(ts_x, staff_cy - line_spacing * 0.85), egui::Align2::CENTER_CENTER, beats.to_string(), ts_font.clone(), staff_color);
-            painter.text(Pos2::new(ts_x, staff_cy + line_spacing * 0.85), egui::Align2::CENTER_CENTER, unit.to_string(), ts_font.clone(), staff_color);
+            painter.text(
+                Pos2::new(ts_x, staff_cy - line_spacing * 0.85),
+                egui::Align2::CENTER_CENTER,
+                beats.to_string(),
+                ts_font.clone(),
+                staff_color,
+            );
+            painter.text(
+                Pos2::new(ts_x, staff_cy + line_spacing * 0.85),
+                egui::Align2::CENTER_CENTER,
+                unit.to_string(),
+                ts_font.clone(),
+                staff_color,
+            );
         }
 
         // Compute how many notes fit after the clef + time signature.
@@ -442,7 +488,10 @@ impl TrainerApp {
         // the full grand-staff system, connecting both staves.
         for bar_x in [x0, x0 + clef_width, x1] {
             painter.line_segment(
-                [Pos2::new(bar_x, system_top_y), Pos2::new(bar_x, system_bottom_y)],
+                [
+                    Pos2::new(bar_x, system_top_y),
+                    Pos2::new(bar_x, system_bottom_y),
+                ],
                 staff_stroke,
             );
         }
@@ -453,7 +502,10 @@ impl TrainerApp {
             if self.page[i].bar != self.page[i - 1].bar {
                 let bar_x = notes_start_x + (i as f32 - 0.5) * note_spacing;
                 painter.line_segment(
-                    [Pos2::new(bar_x, system_top_y), Pos2::new(bar_x, system_bottom_y)],
+                    [
+                        Pos2::new(bar_x, system_top_y),
+                        Pos2::new(bar_x, system_bottom_y),
+                    ],
                     staff_stroke,
                 );
             }
@@ -463,10 +515,17 @@ impl TrainerApp {
         // and arrives when it is time to play.  It also shows how long to wait
         // where the piece has a rest.
         if self.mistake_at.is_none()
-            && let Some(position) = self.practice.as_ref().and_then(|p| p.beat_position(Instant::now())) {
+            && let Some(position) = self
+                .practice
+                .as_ref()
+                .and_then(|p| p.beat_position(Instant::now()))
+        {
             let x = notes_start_x + (self.page_cursor as f32 - 1.0 + position) * note_spacing;
             painter.line_segment(
-                [Pos2::new(x, system_top_y - line_spacing), Pos2::new(x, system_bottom_y + line_spacing)],
+                [
+                    Pos2::new(x, system_top_y - line_spacing),
+                    Pos2::new(x, system_bottom_y + line_spacing),
+                ],
                 Stroke::new(3.0_f32, GOLD.gamma_multiply(0.5)),
             );
         }
@@ -501,7 +560,16 @@ impl TrainerApp {
                 Ordering::Greater => Color32::from_gray(155),
             };
 
-            draw_ledger_lines(painter, note_x, ledger_hw, note_y, staff_top_y, staff_bottom_y, line_spacing, ledger_stroke);
+            draw_ledger_lines(
+                painter,
+                note_x,
+                ledger_hw,
+                note_y,
+                staff_top_y,
+                staff_bottom_y,
+                line_spacing,
+                ledger_stroke,
+            );
 
             if let Some(got) = wrong_ghost {
                 let (g_top, g_bottom, g_pos) = match got.clef() {
@@ -512,7 +580,16 @@ impl TrainerApp {
                 // Offset to the right so the two heads never overlap, even a
                 // second apart.
                 let g_x = note_x + note_r * 2.8;
-                draw_ledger_lines(painter, g_x, ledger_hw, g_y, g_top, g_bottom, line_spacing, Stroke::new(1.5_f32, RED));
+                draw_ledger_lines(
+                    painter,
+                    g_x,
+                    ledger_hw,
+                    g_y,
+                    g_top,
+                    g_bottom,
+                    line_spacing,
+                    Stroke::new(1.5_f32, RED),
+                );
                 if got.is_accidental() {
                     painter.text(
                         Pos2::new(g_x + note_r * 2.2, g_y),
@@ -526,10 +603,20 @@ impl TrainerApp {
                 // Cross through the head to mark it as incorrect.
                 let d = note_r * 1.5;
                 let cross = Stroke::new(2.0_f32, Color32::from_gray(25));
-                painter.line_segment([Pos2::new(g_x - d, g_y - d), Pos2::new(g_x + d, g_y + d)], cross);
-                painter.line_segment([Pos2::new(g_x - d, g_y + d), Pos2::new(g_x + d, g_y - d)], cross);
+                painter.line_segment(
+                    [Pos2::new(g_x - d, g_y - d), Pos2::new(g_x + d, g_y + d)],
+                    cross,
+                );
+                painter.line_segment(
+                    [Pos2::new(g_x - d, g_y + d), Pos2::new(g_x + d, g_y - d)],
+                    cross,
+                );
                 // Name label, placed on the side away from the expected note.
-                let label_dy = if g_y <= note_y { -line_spacing * 1.4 } else { line_spacing * 1.4 };
+                let label_dy = if g_y <= note_y {
+                    -line_spacing * 1.4
+                } else {
+                    line_spacing * 1.4
+                };
                 painter.text(
                     Pos2::new(g_x + note_r, g_y + label_dy),
                     egui::Align2::LEFT_CENTER,
@@ -552,8 +639,16 @@ impl TrainerApp {
             // Note head — open (hollow) for whole/half notes, filled for quarter and shorter.
             let open_head = note.beats >= 2.0;
             if open_head {
-                let r = if note.beats >= 4.0 { note_r * 1.15 } else { note_r };
-                painter.circle_stroke(Pos2::new(note_x, note_y), r, Stroke::new(2.0_f32, note_color));
+                let r = if note.beats >= 4.0 {
+                    note_r * 1.15
+                } else {
+                    note_r
+                };
+                painter.circle_stroke(
+                    Pos2::new(note_x, note_y),
+                    r,
+                    Stroke::new(2.0_f32, note_color),
+                );
             } else {
                 painter.circle_filled(Pos2::new(note_x, note_y), note_r, note_color);
             }
@@ -584,7 +679,10 @@ impl TrainerApp {
                             (base, base - line_spacing * 1.4)
                         };
                         painter.line_segment(
-                            [Pos2::new(stem_x, fy0), Pos2::new(stem_x + note_r * 3.0, fy1)],
+                            [
+                                Pos2::new(stem_x, fy0),
+                                Pos2::new(stem_x + note_r * 3.0, fy1),
+                            ],
                             flag_stroke,
                         );
                     }
@@ -597,7 +695,10 @@ impl TrainerApp {
 
     /// Shows how fast the player is playing in the top right corner.
     fn draw_played_tempo(&self, painter: &Painter, rect: Rect) {
-        let bpm = self.played_tempo.bpm().map_or_else(|| "–".to_string(), |b| format!("{b:.0}"));
+        let bpm = self
+            .played_tempo
+            .bpm()
+            .map_or_else(|| "–".to_string(), |b| format!("{b:.0}"));
         let corner = rect.right_top() + egui::vec2(-12.0, 6.0);
         let playing = painter.text(
             corner,
@@ -607,7 +708,8 @@ impl TrainerApp {
             Color32::from_gray(200),
         );
         if let Some(p) = &self.practice
-            && let (Some(target), Some(margin)) = (p.target_bpm(), p.margin_pct()) {
+            && let (Some(target), Some(margin)) = (p.target_bpm(), p.margin_pct())
+        {
             painter.text(
                 playing.right_bottom(),
                 egui::Align2::RIGHT_TOP,
@@ -630,9 +732,15 @@ impl TrainerApp {
         let (has_previous, has_next) = (p.has_previous_stage(), p.has_next_stage());
         ui.label(format!("Practice {stage}/{stages}: {}", p.stage_name()));
         let mut button = |label, hint, enabled| {
-            ui.add_enabled(enabled, egui::Button::new(label).small()).on_hover_text(hint).clicked()
+            ui.add_enabled(enabled, egui::Button::new(label).small())
+                .on_hover_text(hint)
+                .clicked()
         };
-        if button("<<", "One bar fewer at a time, or an easier timed stage", has_previous) {
+        if button(
+            "<<",
+            "One bar fewer at a time, or an easier timed stage",
+            has_previous,
+        ) {
             self.change_stage(Practice::previous_level);
         }
         if button("<", "Previous stage", has_previous) {
@@ -641,7 +749,11 @@ impl TrainerApp {
         if button(">", "Next stage", has_next) {
             self.change_stage(Practice::next_stage);
         }
-        if button(">>", "One bar more at a time, or a harder timed stage", has_next) {
+        if button(
+            ">>",
+            "One bar more at a time, or a harder timed stage",
+            has_next,
+        ) {
             self.change_stage(Practice::next_level);
         }
         if button("Exit Practice [P]", "Back to normal play", true) {
@@ -714,28 +826,45 @@ impl TrainerApp {
 
         // White keys.
         for midi in MIDI_MIN..=MIDI_MAX {
-            if piano_is_black(midi) { continue; }
+            if piano_is_black(midi) {
+                continue;
+            }
             let x = rect.left() + piano_white_idx(midi) as f32 * white_width;
             let key_rect = Rect::from_min_max(
                 Pos2::new(x, key_top),
                 Pos2::new(x + white_width - 1.0, key_top + key_height),
             );
             let in_range = range.is_none_or(|(lo, hi)| midi >= lo && midi <= hi);
-            let base = if in_range { Color32::from_gray(245) } else { Color32::from_gray(160) };
+            let base = if in_range {
+                Color32::from_gray(245)
+            } else {
+                Color32::from_gray(160)
+            };
             painter.rect_filled(key_rect, 0.0, piano_key_color(midi, expected, flash, base));
-            painter.rect_stroke(key_rect, 0.0, Stroke::new(1.0, Color32::from_gray(80)), egui::StrokeKind::Outside);
+            painter.rect_stroke(
+                key_rect,
+                0.0,
+                Stroke::new(1.0, Color32::from_gray(80)),
+                egui::StrokeKind::Outside,
+            );
         }
 
         // Black keys (drawn on top).
         for midi in MIDI_MIN..=MIDI_MAX {
-            if !piano_is_black(midi) { continue; }
+            if !piano_is_black(midi) {
+                continue;
+            }
             let x_center = rect.left() + piano_key_center_x(midi, white_width);
             let key_rect = Rect::from_min_max(
                 Pos2::new(x_center - black_width * 0.5, key_top),
                 Pos2::new(x_center + black_width * 0.5, key_top + black_height),
             );
             let in_range = range.is_none_or(|(lo, hi)| midi >= lo && midi <= hi);
-            let base = if in_range { Color32::from_gray(20) } else { Color32::from_gray(70) };
+            let base = if in_range {
+                Color32::from_gray(20)
+            } else {
+                Color32::from_gray(70)
+            };
             painter.rect_filled(key_rect, 2.0, piano_key_color(midi, expected, flash, base));
         }
 
@@ -770,20 +899,35 @@ fn draw_practice_overview(ui: &mut egui::Ui, overview: &Overview, complete: bool
     /// Space between the notes-only part and the timed part.
     const PART_GAP: f32 = 12.0;
 
-    let text = if complete { "Practice complete".to_string() } else { overview.describe() };
+    let text = if complete {
+        "Practice complete".to_string()
+    } else {
+        overview.describe()
+    };
     ui.horizontal(|ui| ui.label(text));
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), HEIGHT), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), HEIGHT),
+        egui::Sense::hover(),
+    );
     let levels = overview.note_levels + overview.timed_levels;
     let width = (rect.width() - PART_GAP) / levels as f32;
     // Long pieces have many narrow segments, which need narrower gaps.
     let gap = (width * 0.2).min(2.0);
     for level in 0..levels {
-        let part_offset = if level < overview.note_levels { 0.0 } else { PART_GAP };
+        let part_offset = if level < overview.note_levels {
+            0.0
+        } else {
+            PART_GAP
+        };
         let left = rect.left() + part_offset + level as f32 * width;
-        let segment = Rect::from_min_size(Pos2::new(left, rect.top()), egui::vec2(width - gap, HEIGHT));
+        let segment =
+            Rect::from_min_size(Pos2::new(left, rect.top()), egui::vec2(width - gap, HEIGHT));
         let is_current = level == overview.level && !complete;
-        let base = if is_current { GOLD.gamma_multiply(0.35) } else { Color32::from_gray(70) };
+        let base = if is_current {
+            GOLD.gamma_multiply(0.35)
+        } else {
+            Color32::from_gray(70)
+        };
         ui.painter().rect_filled(segment, 1.0, base);
         let (done, color) = if complete || level < overview.level {
             (1.0, GREEN)
@@ -796,7 +940,9 @@ fn draw_practice_overview(ui: &mut egui::Ui, overview: &Overview, complete: bool
         let filled = Rect::from_min_size(segment.min, egui::vec2(segment.width() * done, HEIGHT));
         ui.painter().rect_filled(filled, 1.0, color);
     }
-    response.on_hover_text("Left: notes only, with more bars at a time. Right: the whole piece in time.");
+    response.on_hover_text(
+        "Left: notes only, with more bars at a time. Right: the whole piece in time.",
+    );
 }
 
 fn piano_is_black(midi: u8) -> bool {
@@ -849,19 +995,26 @@ fn draw_ledger_lines(
 ) {
     let mut ly = staff_bottom_y + line_spacing;
     while ly <= note_y + 0.5 {
-        painter.line_segment([Pos2::new(x - half_width, ly), Pos2::new(x + half_width, ly)], stroke);
+        painter.line_segment(
+            [Pos2::new(x - half_width, ly), Pos2::new(x + half_width, ly)],
+            stroke,
+        );
         ly += line_spacing;
     }
     let mut ly = staff_top_y - line_spacing;
     while ly >= note_y - 0.5 {
-        painter.line_segment([Pos2::new(x - half_width, ly), Pos2::new(x + half_width, ly)], stroke);
+        painter.line_segment(
+            [Pos2::new(x - half_width, ly), Pos2::new(x + half_width, ly)],
+            stroke,
+        );
         ly -= line_spacing;
     }
 }
 
 fn piano_key_color(midi: u8, expected: u8, flash: Option<(u8, bool)>, base: Color32) -> Color32 {
     if let Some((flash_midi, correct)) = flash
-        && flash_midi == midi {
+        && flash_midi == midi
+    {
         return if correct { GREEN } else { RED };
     }
     if midi == expected { GOLD } else { base }
@@ -915,13 +1068,15 @@ impl eframe::App for TrainerApp {
             }
         }
 
-        let (r_pressed, ctrl_r_pressed, k_pressed, p_pressed, esc_pressed) = ctx.input(|i| (
-            i.key_pressed(egui::Key::R) && !i.modifiers.ctrl,
-            i.key_pressed(egui::Key::R) && i.modifiers.ctrl,
-            i.key_pressed(egui::Key::K),
-            i.key_pressed(egui::Key::P),
-            i.key_pressed(egui::Key::Escape),
-        ));
+        let (r_pressed, ctrl_r_pressed, k_pressed, p_pressed, esc_pressed) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::R) && !i.modifiers.ctrl,
+                i.key_pressed(egui::Key::R) && i.modifiers.ctrl,
+                i.key_pressed(egui::Key::K),
+                i.key_pressed(egui::Key::P),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
         if ctrl_r_pressed && matches!(self.mode, AppMode::Playing) {
             self.restart_song();
         }
@@ -956,11 +1111,17 @@ impl eframe::App for TrainerApp {
         if matches!(self.mode, AppMode::Playing) {
             self.update_practice(Instant::now());
         }
-        if self.practice.as_ref().is_some_and(|p| p.beat_position(Instant::now()).is_some()) {
+        if self
+            .practice
+            .as_ref()
+            .is_some_and(|p| p.beat_position(Instant::now()).is_some())
+        {
             ctx.request_repaint(); // the beat line is moving
         }
         if let Some(t) = self.mistake_at {
-            ctx.request_repaint_after(Duration::from_millis(WRONG_DISPLAY_MS).saturating_sub(t.elapsed()));
+            ctx.request_repaint_after(
+                Duration::from_millis(WRONG_DISPLAY_MS).saturating_sub(t.elapsed()),
+            );
         }
 
         // Only schedule flash repaints on the wrong-note path; on the correct path
@@ -968,7 +1129,8 @@ impl eframe::App for TrainerApp {
         // Two deadlines: the keyboard key flash ends first, then the wrong note
         // drawn on the staff disappears.
         if self.correct_at.is_none()
-            && let Some((_, _, when)) = self.last_key_result {
+            && let Some((_, _, when)) = self.last_key_result
+        {
             let elapsed = when.elapsed();
             let next_deadline = [KEY_FLASH_MS, WRONG_DISPLAY_MS]
                 .into_iter()
@@ -980,38 +1142,48 @@ impl eframe::App for TrainerApp {
         }
 
         // Snapshot fields for UI drawing (avoids re-borrows inside closures).
-        let accuracy_str = self.score.accuracy_pct()
+        let accuracy_str = self
+            .score
+            .accuracy_pct()
             .map(|p| format!(" ({p}%)"))
             .unwrap_or_default();
         let mode_state: Option<(usize, Option<u8>)> = match &self.mode {
             AppMode::SettingRange(keys) => Some((keys.len(), keys.first().copied())),
             AppMode::Playing => None,
         };
-        let current_box = self.song.as_random()
+        let current_box = self
+            .song
+            .as_random()
             .map_or(0, |r| r.note_box(self.current_note.midi));
         let box_display: Option<String> = self.song.as_random().map(|r| {
             let counts = r.box_counts();
-            let box_str = counts.iter().enumerate()
+            let box_str = counts
+                .iter()
+                .enumerate()
                 .map(|(i, &n)| format!("{i}:{n}"))
                 .collect::<Vec<_>>()
                 .join("  ");
             format!(
                 "Boxes (weight {:.0}/{:.0}/{:.0}/{:.1}/{:.1}) → {box_str}",
-                BOX_WEIGHTS[0], BOX_WEIGHTS[1], BOX_WEIGHTS[2],
-                BOX_WEIGHTS[3], BOX_WEIGHTS[4],
+                BOX_WEIGHTS[0], BOX_WEIGHTS[1], BOX_WEIGHTS[2], BOX_WEIGHTS[3], BOX_WEIGHTS[4],
             )
         });
         let range_info: Option<(String, bool)> = self.song.as_random().map(|r| {
-            let label = format!("Range: {} – {}", Note::new(r.active_low), Note::new(r.active_high));
-            let changed = r.active_low != self.config.midi_low
-                || r.active_high != self.config.midi_high;
+            let label = format!(
+                "Range: {} – {}",
+                Note::new(r.active_low),
+                Note::new(r.active_high)
+            );
+            let changed =
+                r.active_low != self.config.midi_low || r.active_high != self.config.midi_high;
             (label, changed)
         });
         let song_is_complete = self.is_complete();
-        let midi_file_info: Option<(String, usize, usize, bool)> = self.song.as_midi_file().map(|f| {
-            let (idx, total) = self.progress().unwrap_or_default();
-            (f.filename.clone(), idx, total, song_is_complete)
-        });
+        let midi_file_info: Option<(String, usize, usize, bool)> =
+            self.song.as_midi_file().map(|f| {
+                let (idx, total) = self.progress().unwrap_or_default();
+                (f.filename.clone(), idx, total, song_is_complete)
+            });
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.vertical_centered(|ui| {
@@ -1023,12 +1195,15 @@ impl eframe::App for TrainerApp {
                     if let Some((ref filename, idx, total, _)) = midi_file_info {
                         ui.label(format!(
                             "Score: {}/{}{} | Song: {} | Note {}/{}",
-                            self.score.correct, self.score.attempts, accuracy_str,
-                            filename, idx, total,
+                            self.score.correct,
+                            self.score.attempts,
+                            accuracy_str,
+                            filename,
+                            idx,
+                            total,
                         ));
                     } else {
-                        let range_str = range_info.as_ref()
-                            .map_or("—", |(s, _)| s.as_str());
+                        let range_str = range_info.as_ref().map_or("—", |(s, _)| s.as_str());
                         ui.label(format!(
                             "Score: {}/{}{} | {range_str}",
                             self.score.correct, self.score.attempts, accuracy_str,
@@ -1044,19 +1219,28 @@ impl eframe::App for TrainerApp {
                             }
                         }
                     }
-                    if mode_state.is_none() && !song_is_complete
+                    if mode_state.is_none()
+                        && !song_is_complete
                         && ui.small_button("Restart [Ctrl+R]").clicked()
                     {
                         self.restart_song();
                     }
-                    let kb_label = if self.show_keyboard { "Hide Keys [K]" } else { "Show Keys [K]" };
+                    let kb_label = if self.show_keyboard {
+                        "Hide Keys [K]"
+                    } else {
+                        "Show Keys [K]"
+                    };
                     if ui.small_button(kb_label).clicked() {
                         self.show_keyboard = !self.show_keyboard;
                     }
                     if ui.small_button("Load MIDI").clicked() {
                         self.load_midi_file();
                     }
-                    let exit_label = if self.practice.is_some() { "Exit Song" } else { "Exit Song [Esc]" };
+                    let exit_label = if self.practice.is_some() {
+                        "Exit Song"
+                    } else {
+                        "Exit Song [Esc]"
+                    };
                     if midi_file_info.is_some() && ui.small_button(exit_label).clicked() {
                         self.exit_to_random();
                     }
@@ -1202,8 +1386,10 @@ impl eframe::App for TrainerApp {
             let rect = ui.available_rect_before_wrap();
             let (staff_rect, kb_rect) = if self.show_keyboard {
                 let kb_height = (rect.height() * 0.20).max(60.0);
-                let staff = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - kb_height));
-                let kb = Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - kb_height), rect.max);
+                let staff =
+                    Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - kb_height));
+                let kb =
+                    Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - kb_height), rect.max);
                 (staff, Some(kb))
             } else {
                 (rect, None)
@@ -1291,7 +1477,10 @@ mod tests {
         app.handle_midi_note(127, wrong);
         assert!(matches!(app.feedback, Feedback::Wrong { .. }));
         app.update_practice(wrong + Duration::from_millis(100));
-        assert!(matches!(app.feedback, Feedback::Wrong { .. }), "the mistake is shown first");
+        assert!(
+            matches!(app.feedback, Feedback::Wrong { .. }),
+            "the mistake is shown first"
+        );
         app.update_practice(wrong + Duration::from_millis(WRONG_DISPLAY_MS));
         assert_eq!((stage(&app), app.progress()), (2, Some((0, 4))));
         assert_eq!(app.current_note.midi, first);
@@ -1320,14 +1509,20 @@ mod tests {
         app.handle_midi_note(app.current_note.midi, now);
         assert_eq!(app.progress(), Some((1, 16)), "timed notes move on at once");
         app.handle_midi_note(app.current_note.midi, now + Duration::from_millis(400));
-        assert!(matches!(app.feedback, Feedback::OffBeat { early: true, .. }));
+        assert!(matches!(
+            app.feedback,
+            Feedback::OffBeat { early: true, .. }
+        ));
 
         app.change_stage(Practice::restart_stage);
         app.handle_midi_note(app.current_note.midi, now);
         app.update_practice(now + Duration::from_secs(1));
         assert!(matches!(app.feedback, Feedback::Waiting));
         app.update_practice(now + Duration::from_secs(5));
-        assert!(matches!(app.feedback, Feedback::OffBeat { early: false, .. }));
+        assert!(matches!(
+            app.feedback,
+            Feedback::OffBeat { early: false, .. }
+        ));
     }
 
     #[test]
@@ -1349,7 +1544,10 @@ mod tests {
         // Within an octave, only C#/D#/F#/G#/A# are black.
         for pc in [1u8, 3, 6, 8, 10] {
             assert!(piano_is_black(pc), "pitch class {pc} should be black");
-            assert!(piano_is_black(pc + 12), "pitch class {pc} + octave should be black");
+            assert!(
+                piano_is_black(pc + 12),
+                "pitch class {pc} + octave should be black"
+            );
         }
     }
 
@@ -1373,7 +1571,7 @@ mod tests {
 
     #[test]
     fn piano_range_boundaries_are_white() {
-        assert!(!piano_is_black(21),  "A0 (MIDI 21) should be white");
+        assert!(!piano_is_black(21), "A0 (MIDI 21) should be white");
         assert!(!piano_is_black(108), "C8 (MIDI 108) should be white");
     }
 
@@ -1417,16 +1615,16 @@ mod tests {
     #[test]
     fn white_keys_in_first_octave_fragment() {
         // A0=0, B0=1, then C1 starts at 2
-        assert_eq!(piano_white_idx(21), 0);  // A0
-        assert_eq!(piano_white_idx(23), 1);  // B0
-        assert_eq!(piano_white_idx(24), 2);  // C1
-        assert_eq!(piano_white_idx(26), 3);  // D1
-        assert_eq!(piano_white_idx(28), 4);  // E1
-        assert_eq!(piano_white_idx(29), 5);  // F1
-        assert_eq!(piano_white_idx(31), 6);  // G1
-        assert_eq!(piano_white_idx(33), 7);  // A1
-        assert_eq!(piano_white_idx(35), 8);  // B1
-        assert_eq!(piano_white_idx(36), 9);  // C2
+        assert_eq!(piano_white_idx(21), 0); // A0
+        assert_eq!(piano_white_idx(23), 1); // B0
+        assert_eq!(piano_white_idx(24), 2); // C1
+        assert_eq!(piano_white_idx(26), 3); // D1
+        assert_eq!(piano_white_idx(28), 4); // E1
+        assert_eq!(piano_white_idx(29), 5); // F1
+        assert_eq!(piano_white_idx(31), 6); // G1
+        assert_eq!(piano_white_idx(33), 7); // A1
+        assert_eq!(piano_white_idx(35), 8); // B1
+        assert_eq!(piano_white_idx(36), 9); // C2
     }
 
     #[test]
@@ -1437,15 +1635,15 @@ mod tests {
 
     #[test]
     fn c4_neighbours() {
-        assert_eq!(piano_white_idx(59), 22);  // B3
-        assert_eq!(piano_white_idx(60), 23);  // C4
-        assert_eq!(piano_white_idx(62), 24);  // D4
-        assert_eq!(piano_white_idx(64), 25);  // E4
-        assert_eq!(piano_white_idx(65), 26);  // F4
-        assert_eq!(piano_white_idx(67), 27);  // G4
-        assert_eq!(piano_white_idx(69), 28);  // A4
-        assert_eq!(piano_white_idx(71), 29);  // B4
-        assert_eq!(piano_white_idx(72), 30);  // C5
+        assert_eq!(piano_white_idx(59), 22); // B3
+        assert_eq!(piano_white_idx(60), 23); // C4
+        assert_eq!(piano_white_idx(62), 24); // D4
+        assert_eq!(piano_white_idx(64), 25); // E4
+        assert_eq!(piano_white_idx(65), 26); // F4
+        assert_eq!(piano_white_idx(67), 27); // G4
+        assert_eq!(piano_white_idx(69), 28); // A4
+        assert_eq!(piano_white_idx(71), 29); // B4
+        assert_eq!(piano_white_idx(72), 30); // C5
     }
 
     #[test]
@@ -1461,7 +1659,8 @@ mod tests {
             let idx_start = piano_white_idx(start);
             let idx_next_c = piano_white_idx(start + 12);
             assert_eq!(
-                idx_next_c - idx_start, 7,
+                idx_next_c - idx_start,
+                7,
                 "Octave from MIDI {start} should add 7 white keys"
             );
         }
@@ -1471,10 +1670,13 @@ mod tests {
     fn white_key_indices_are_strictly_ascending() {
         let mut prev = piano_white_idx(21);
         for midi in 22u8..=108 {
-            if piano_is_black(midi) { continue; }
+            if piano_is_black(midi) {
+                continue;
+            }
             let curr = piano_white_idx(midi);
             assert_eq!(
-                curr, prev + 1,
+                curr,
+                prev + 1,
                 "White key indices must be consecutive (MIDI {midi})"
             );
             prev = curr;
@@ -1507,7 +1709,10 @@ mod tests {
     fn a_sharp0_center_is_between_a0_and_b0() {
         // A#0 is between A0 (ends at WW) and B0 (starts at WW): center = WW
         let cx = piano_key_center_x(22, WW);
-        assert!((cx - 10.0).abs() < 1e-4, "A#0 center should be {WW}, got {cx}");
+        assert!(
+            (cx - 10.0).abs() < 1e-4,
+            "A#0 center should be {WW}, got {cx}"
+        );
     }
 
     #[test]
@@ -1520,14 +1725,20 @@ mod tests {
     fn c_sharp1_center_is_between_c1_and_d1() {
         // C#1 black: right edge of C1 (white key 2) = 3 * WW = 30.0
         let cx = piano_key_center_x(25, WW);
-        assert!((cx - 30.0).abs() < 1e-4, "C#1 center should be 30.0, got {cx}");
+        assert!(
+            (cx - 30.0).abs() < 1e-4,
+            "C#1 center should be 30.0, got {cx}"
+        );
     }
 
     #[test]
     fn c8_center_is_last_key() {
         // C8 = white key 51; center = 51.5 * WW
         let cx = piano_key_center_x(108, WW);
-        assert!((cx - 515.0).abs() < 1e-4, "C8 center should be 515.0, got {cx}");
+        assert!(
+            (cx - 515.0).abs() < 1e-4,
+            "C8 center should be 515.0, got {cx}"
+        );
     }
 
     #[test]
@@ -1535,7 +1746,9 @@ mod tests {
         // For every black key, its center must lie strictly between the centers of
         // the white keys immediately to its left and right.
         for midi in 22u8..=108 {
-            if !piano_is_black(midi) { continue; }
+            if !piano_is_black(midi) {
+                continue;
+            }
             let left_center = piano_key_center_x(midi - 1, WW);
             let right_center = piano_key_center_x(midi + 1, WW);
             let black_center = piano_key_center_x(midi, WW);
@@ -1550,10 +1763,15 @@ mod tests {
     fn white_key_centers_are_one_white_width_apart() {
         let mut prev_center = piano_key_center_x(21, WW);
         for midi in 22u8..=108 {
-            if piano_is_black(midi) { continue; }
+            if piano_is_black(midi) {
+                continue;
+            }
             let curr_center = piano_key_center_x(midi, WW);
             let gap = (curr_center - prev_center - WW).abs();
-            assert!(gap < 1e-3, "Adjacent white keys should be WW apart (MIDI {midi}): gap={gap}");
+            assert!(
+                gap < 1e-3,
+                "Adjacent white keys should be WW apart (MIDI {midi}): gap={gap}"
+            );
             prev_center = curr_center;
         }
     }
@@ -1572,7 +1790,10 @@ mod tests {
     #[test]
     fn wrong_flash_note_shows_recent_wrong_press() {
         let t = Instant::now();
-        assert_eq!(wrong_flash_note(Some((62, false, t)), t + Duration::from_millis(100)), Some(62));
+        assert_eq!(
+            wrong_flash_note(Some((62, false, t)), t + Duration::from_millis(100)),
+            Some(62)
+        );
     }
 
     #[test]

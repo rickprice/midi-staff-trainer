@@ -5,8 +5,16 @@ use std::time::Instant;
 /// The timed stages: speed as a percentage of the piece's own tempo, and how far
 /// off a note may be as a percentage of the time since the previous note.
 /// Speed goes up first, and then the timing at full speed gets stricter.
-const TIMED_STEPS: [(u8, u8); 8] =
-    [(50, 35), (60, 35), (70, 30), (80, 30), (90, 25), (100, 25), (100, 20), (100, 15)];
+const TIMED_STEPS: [(u8, u8); 8] = [
+    (50, 35),
+    (60, 35),
+    (70, 30),
+    (80, 30),
+    (90, 25),
+    (100, 25),
+    (100, 20),
+    (100, 15),
+];
 
 /// The margin for a quarter note also limits other notes: short ones get at
 /// least half of it, and long ones at most one and a half times as much.
@@ -53,7 +61,11 @@ impl Overview {
         } else {
             format!("{bars} bars")
         };
-        format!("Part 1 of 2, notes only: {size} at a time ({} of {})", self.stage + 1, self.stages)
+        format!(
+            "Part 1 of 2, notes only: {size} at a time ({} of {})",
+            self.stage + 1,
+            self.stages
+        )
     }
 }
 
@@ -209,7 +221,10 @@ impl Practice {
         // There are `bars - g + 1` stages for each group size g.
         let shorter: usize = (1..self.group).map(|g| bars - g + 1).sum();
         let timed = self.timed_step.map_or(0, |step| step + 1);
-        (shorter + self.first + 1 + timed, bars * (bars + 1) / 2 + TIMED_STEPS.len())
+        (
+            shorter + self.first + 1 + timed,
+            bars * (bars + 1) / 2 + TIMED_STEPS.len(),
+        )
     }
 
     /// Where the current stage is in the whole practice.
@@ -218,7 +233,13 @@ impl Practice {
             Some(step) => (self.bars.len() + step, 0, 1),
             None => (self.group - 1, self.first, self.bars.len() - self.group + 1),
         };
-        Overview { note_levels: self.bars.len(), timed_levels: TIMED_STEPS.len(), level, stage, stages }
+        Overview {
+            note_levels: self.bars.len(),
+            timed_levels: TIMED_STEPS.len(),
+            level,
+            stage,
+            stages,
+        }
     }
 
     /// Name of the current stage, such as `bar 3`, `bars 3–5` or
@@ -249,7 +270,11 @@ impl Practice {
         if self.complete {
             return Vec::new();
         }
-        self.notes[self.pos..self.stage_notes().end].iter().take(count).copied().collect()
+        self.notes[self.pos..self.stage_notes().end]
+            .iter()
+            .take(count)
+            .copied()
+            .collect()
     }
 
     /// The keys of a chord never arrive at exactly the same moment, so any order
@@ -269,7 +294,8 @@ impl Practice {
 
     /// Tempo to play at, or `None` while only the notes count.
     pub fn target_bpm(&self) -> Option<f32> {
-        self.timed_step.map(|step| self.full_bpm * f32::from(TIMED_STEPS[step].0) / 100.0)
+        self.timed_step
+            .map(|step| self.full_bpm * f32::from(TIMED_STEPS[step].0) / 100.0)
     }
 
     /// Allowed timing error as a percentage of the time between two notes, or
@@ -281,7 +307,10 @@ impl Practice {
     /// Notes that the current note was played, so the next one can be timed.
     pub fn mark_played(&mut self, now: Instant) {
         let note = self.notes[self.pos];
-        if self.last_played.is_none_or(|(last, _)| last.onset != note.onset) {
+        if self
+            .last_played
+            .is_none_or(|(last, _)| last.onset != note.onset)
+        {
             self.last_played = Some((note, now));
         }
     }
@@ -324,8 +353,13 @@ impl Practice {
     /// How far the beat has moved from the previous note (0) to the current one
     /// (1), or `None` when no timed run is under way.
     pub fn beat_position(&self, now: Instant) -> Option<f32> {
-        self.clock(now)
-            .map(|(gap, elapsed, _)| if gap > 0.0 { (elapsed / gap).min(1.0) } else { 1.0 })
+        self.clock(now).map(|(gap, elapsed, _)| {
+            if gap > 0.0 {
+                (elapsed / gap).min(1.0)
+            } else {
+                1.0
+            }
+        })
     }
 }
 
@@ -370,14 +404,17 @@ mod tests {
             seen.push((p.stage(), midis(&p)));
             play_stage(&mut p);
         }
-        assert_eq!(seen, vec![
-            ((1, 14), vec![60, 62]),
-            ((2, 14), vec![64]),
-            ((3, 14), vec![65]),
-            ((4, 14), vec![60, 62, 64]),
-            ((5, 14), vec![64, 65]),
-            ((6, 14), vec![60, 62, 64, 65]),
-        ]);
+        assert_eq!(
+            seen,
+            vec![
+                ((1, 14), vec![60, 62]),
+                ((2, 14), vec![64]),
+                ((3, 14), vec![65]),
+                ((4, 14), vec![60, 62, 64]),
+                ((5, 14), vec![64, 65]),
+                ((6, 14), vec![60, 62, 64, 65]),
+            ]
+        );
     }
 
     #[test]
@@ -432,10 +469,19 @@ mod tests {
             targets.push((p.target_bpm().unwrap().round(), p.margin_pct().unwrap()));
             play_stage(&mut p);
         }
-        assert_eq!(targets, vec![
-            (60.0, 35), (72.0, 35), (84.0, 30), (96.0, 30),
-            (108.0, 25), (120.0, 25), (120.0, 20), (120.0, 15),
-        ]);
+        assert_eq!(
+            targets,
+            vec![
+                (60.0, 35),
+                (72.0, 35),
+                (84.0, 30),
+                (96.0, 30),
+                (108.0, 25),
+                (120.0, 25),
+                (120.0, 20),
+                (120.0, 15),
+            ]
+        );
         assert!(p.peek(10).is_empty());
     }
 
@@ -446,7 +492,11 @@ mod tests {
         p.next_level();
         let t0 = Instant::now();
         let at = |ms| t0 + Duration::from_millis(ms);
-        assert_eq!(p.timing(at(60_000)), Timing::OnTime, "the first note may come any time");
+        assert_eq!(
+            p.timing(at(60_000)),
+            Timing::OnTime,
+            "the first note may come any time"
+        );
         p.mark_played(t0);
         p.advance();
         assert_eq!(p.timing(at(500)), Timing::Early);
@@ -484,16 +534,31 @@ mod tests {
     #[test]
     fn overview_describes_the_position_in_the_whole_practice() {
         let mut p = practice(&[(60, 0), (62, 1), (64, 2)]);
-        assert_eq!(p.overview().describe(), "Part 1 of 2, notes only: 1 bar at a time (1 of 3)");
+        assert_eq!(
+            p.overview().describe(),
+            "Part 1 of 2, notes only: 1 bar at a time (1 of 3)"
+        );
         p.next_level();
         p.next_stage();
         assert_eq!(
             p.overview(),
-            Overview { note_levels: 3, timed_levels: 8, level: 1, stage: 1, stages: 2 }
+            Overview {
+                note_levels: 3,
+                timed_levels: 8,
+                level: 1,
+                stage: 1,
+                stages: 2
+            }
         );
-        assert_eq!(p.overview().describe(), "Part 1 of 2, notes only: 2 bars at a time (2 of 2)");
+        assert_eq!(
+            p.overview().describe(),
+            "Part 1 of 2, notes only: 2 bars at a time (2 of 2)"
+        );
         p.next_level();
-        assert_eq!(p.overview().describe(), "Part 1 of 2, notes only: the whole piece");
+        assert_eq!(
+            p.overview().describe(),
+            "Part 1 of 2, notes only: the whole piece"
+        );
         p.next_level();
         p.next_level();
         assert_eq!(p.overview().level, 4);
@@ -526,7 +591,10 @@ mod tests {
     #[test]
     fn chord_notes_are_accepted_in_any_order() {
         let chord = |midi| Note::new(midi);
-        let after = Note { onset: 1, ..Note::new(72) };
+        let after = Note {
+            onset: 1,
+            ..Note::new(72)
+        };
         let mut p = Practice::new(vec![chord(60), chord(64), chord(67), after], 120.0).unwrap();
         assert!(!p.bring_forward(72));
         assert!(p.bring_forward(67));

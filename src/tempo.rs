@@ -16,7 +16,11 @@ pub struct PlayedTempo {
 
 impl PlayedTempo {
     pub fn record(&mut self, note: &Note, now: Instant) {
-        if self.played.back().is_some_and(|&(start, _)| note.start <= start) {
+        if self
+            .played
+            .back()
+            .is_some_and(|&(start, _)| note.start <= start)
+        {
             return; // another note of the same chord
         }
         self.played.push_back((note.start, now));
@@ -49,13 +53,22 @@ mod tests {
 
     fn play(tempo: &mut PlayedTempo, t0: Instant, notes: &[(f32, u64)]) {
         for &(start, ms) in notes {
-            tempo.record(&Note { start, ..Note::new(60) }, t0 + Duration::from_millis(ms));
+            tempo.record(
+                &Note {
+                    start,
+                    ..Note::new(60)
+                },
+                t0 + Duration::from_millis(ms),
+            );
         }
     }
 
     fn assert_bpm(tempo: &PlayedTempo, expected: f32) {
         let bpm = tempo.bpm().unwrap();
-        assert!((bpm - expected).abs() < 0.1, "expected {expected}, got {bpm}");
+        assert!(
+            (bpm - expected).abs() < 0.1,
+            "expected {expected}, got {bpm}"
+        );
     }
 
     #[test]
@@ -68,7 +81,11 @@ mod tests {
     #[test]
     fn mixed_note_lengths_and_chords_give_a_steady_tempo() {
         let mut tempo = PlayedTempo::default();
-        play(&mut tempo, Instant::now(), &[(0.0, 0), (1.0, 1000), (1.0, 1030), (1.5, 1500), (3.5, 3500)]);
+        play(
+            &mut tempo,
+            Instant::now(),
+            &[(0.0, 0), (1.0, 1000), (1.0, 1030), (1.5, 1500), (3.5, 3500)],
+        );
         assert_bpm(&tempo, 60.0);
     }
 
@@ -77,7 +94,11 @@ mod tests {
         let mut tempo = PlayedTempo::default();
         let slow = (0..5u8).map(|i| (f32::from(i), u64::from(i) * 1000));
         let fast = (1..5u8).map(|i| (4.0 + f32::from(i), 4000 + u64::from(i) * 500));
-        play(&mut tempo, Instant::now(), &slow.chain(fast).collect::<Vec<_>>());
+        play(
+            &mut tempo,
+            Instant::now(),
+            &slow.chain(fast).collect::<Vec<_>>(),
+        );
         assert_bpm(&tempo, 120.0);
     }
 

@@ -10,7 +10,12 @@ fn quantize_beats(raw: f32) -> f32 {
     VALUES
         .iter()
         .copied()
-        .min_by(|&a, &b| (a - raw).abs().partial_cmp(&(b - raw).abs()).unwrap_or(std::cmp::Ordering::Equal))
+        .min_by(|&a, &b| {
+            (a - raw)
+                .abs()
+                .partial_cmp(&(b - raw).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
         .unwrap_or(1.0)
 }
 
@@ -27,7 +32,12 @@ const DEFAULT_BPM: f32 = 120.0;
 fn place_random(note: Note, index: usize, beats_per_measure: u8) -> Note {
     #[allow(clippy::cast_precision_loss)]
     let start = index as f32;
-    Note { bar: index / usize::from(beats_per_measure), onset: index, start, ..note }
+    Note {
+        bar: index / usize::from(beats_per_measure),
+        onset: index,
+        start,
+        ..note
+    }
 }
 
 // ── RandomSong ───────────────────────────────────────────────────────────────
@@ -51,7 +61,16 @@ impl RandomSong {
         let mut scheduler = Scheduler::new(low, high);
         let fill = size.map_or(LOOKAHEAD, |s| s.min(LOOKAHEAD));
         let queue = (0..fill).map(|_| scheduler.pick_next()).collect();
-        Self { active_low: low, active_high: high, scheduler, queue, size, index: 0, beats_per_measure: 4, beat_unit: 4 }
+        Self {
+            active_low: low,
+            active_high: high,
+            scheduler,
+            queue,
+            size,
+            index: 0,
+            beats_per_measure: 4,
+            beat_unit: 4,
+        }
     }
 
     pub fn advance(&mut self) {
@@ -189,7 +208,12 @@ impl MidiFileSong {
             for event in track {
                 tick += u64::from(event.delta.as_int());
                 match event.kind {
-                    midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(num, denom, _, _)) => {
+                    midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(
+                        num,
+                        denom,
+                        _,
+                        _,
+                    )) => {
                         signatures.push((tick, num, denom));
                     }
                     midly::TrackEventKind::Meta(midly::MetaMessage::Tempo(us)) => {
@@ -219,7 +243,8 @@ impl MidiFileSong {
                 tick += u64::from(event.delta.as_int());
                 match event.kind {
                     midly::TrackEventKind::Midi {
-                        message: midly::MidiMessage::NoteOn { key, vel }, ..
+                        message: midly::MidiMessage::NoteOn { key, vel },
+                        ..
                     } => {
                         let k = key.as_int();
                         if vel.as_int() > 0 {
@@ -230,7 +255,8 @@ impl MidiFileSong {
                         }
                     }
                     midly::TrackEventKind::Midi {
-                        message: midly::MidiMessage::NoteOff { key, .. }, ..
+                        message: midly::MidiMessage::NoteOff { key, .. },
+                        ..
                     } => {
                         let k = key.as_int();
                         if let Some(on_tick) = active.remove(&k) {
@@ -275,7 +301,14 @@ impl MidiFileSong {
             });
         }
 
-        Ok(Self { filename, notes, index: 0, beats_per_measure, beat_unit, bpm })
+        Ok(Self {
+            filename,
+            notes,
+            index: 0,
+            beats_per_measure,
+            beat_unit,
+            bpm,
+        })
     }
 
     pub fn advance(&mut self) {
@@ -367,11 +400,15 @@ impl Song {
     }
 
     pub fn record_correct(&mut self, midi: u8, latency: Duration) {
-        if let Song::Random(r) = self { r.record_correct(midi, latency); }
+        if let Song::Random(r) = self {
+            r.record_correct(midi, latency);
+        }
     }
 
     pub fn record_incorrect(&mut self, midi: u8) {
-        if let Song::Random(r) = self { r.record_incorrect(midi); }
+        if let Song::Random(r) = self {
+            r.record_incorrect(midi);
+        }
     }
 
     pub fn restart(&mut self) {
@@ -382,11 +419,19 @@ impl Song {
     }
 
     pub fn as_random(&self) -> Option<&RandomSong> {
-        if let Song::Random(r) = self { Some(r) } else { None }
+        if let Song::Random(r) = self {
+            Some(r)
+        } else {
+            None
+        }
     }
 
     pub fn as_midi_file(&self) -> Option<&MidiFileSong> {
-        if let Song::MidiFile(f) = self { Some(f) } else { None }
+        if let Song::MidiFile(f) = self {
+            Some(f)
+        } else {
+            None
+        }
     }
 
     pub fn beats_per_measure(&self) -> u8 {
@@ -402,7 +447,6 @@ impl Song {
             Song::MidiFile(f) => f.beat_unit,
         }
     }
-
 }
 
 #[cfg(test)]
@@ -412,19 +456,40 @@ mod tests {
     // Test module is a child of song.rs so it can access private struct fields directly.
     fn make_midi_song(notes: Vec<u8>) -> MidiFileSong {
         let notes = notes.into_iter().map(Note::new).collect();
-        MidiFileSong { filename: "test.mid".to_string(), notes, index: 0, beats_per_measure: 4, beat_unit: 4, bpm: 120.0 }
+        MidiFileSong {
+            filename: "test.mid".to_string(),
+            notes,
+            index: 0,
+            beats_per_measure: 4,
+            beat_unit: 4,
+            bpm: 120.0,
+        }
     }
 
     /// Parses a single-track file with 96 ticks per quarter note.
     /// `notes` holds `(tick, midi, length in ticks)`.
-    fn parse_file(metas: &[(u32, midly::MetaMessage<'static>)], notes: &[(u32, u8, u32)]) -> MidiFileSong {
+    fn parse_file(
+        metas: &[(u32, midly::MetaMessage<'static>)],
+        notes: &[(u32, u8, u32)],
+    ) -> MidiFileSong {
         use midly::{MidiMessage, TrackEvent, TrackEventKind};
-        let mut events: Vec<(u32, TrackEventKind)> =
-            metas.iter().map(|&(tick, meta)| (tick, TrackEventKind::Meta(meta))).collect();
+        let mut events: Vec<(u32, TrackEventKind)> = metas
+            .iter()
+            .map(|&(tick, meta)| (tick, TrackEventKind::Meta(meta)))
+            .collect();
         for &(tick, midi, len) in notes {
             for (tick, vel) in [(tick, 80), (tick + len, 0)] {
-                let message = MidiMessage::NoteOn { key: midi.into(), vel: vel.into() };
-                events.push((tick, TrackEventKind::Midi { channel: 0.into(), message }));
+                let message = MidiMessage::NoteOn {
+                    key: midi.into(),
+                    vel: vel.into(),
+                };
+                events.push((
+                    tick,
+                    TrackEventKind::Midi {
+                        channel: 0.into(),
+                        message,
+                    },
+                ));
             }
         }
         events.sort_by_key(|e| e.0);
@@ -437,7 +502,10 @@ mod tests {
                 TrackEvent { delta, kind }
             })
             .collect();
-        track.push(TrackEvent { delta: 0.into(), kind: TrackEventKind::Meta(midly::MetaMessage::EndOfTrack) });
+        track.push(TrackEvent {
+            delta: 0.into(),
+            kind: TrackEventKind::Meta(midly::MetaMessage::EndOfTrack),
+        });
         let mut smf = midly::Smf::new(midly::Header::new(
             midly::Format::SingleTrack,
             midly::Timing::Metrical(96.into()),
@@ -457,7 +525,10 @@ mod tests {
     #[test]
     fn midi_file_bars_count_rests_and_chords_correctly() {
         // A chord, then a rest until the last beat, then the next bar.
-        let song = parse_file(&[], &[(0, 60, 96), (0, 64, 96), (288, 65, 96), (384, 67, 96)]);
+        let song = parse_file(
+            &[],
+            &[(0, 60, 96), (0, 64, 96), (288, 65, 96), (384, 67, 96)],
+        );
         assert_eq!(bars(&song), vec![0, 0, 0, 1]);
         let onsets: Vec<usize> = song.notes.iter().map(|n| n.onset).collect();
         assert_eq!(onsets, vec![0, 0, 1, 2]);
@@ -472,7 +543,14 @@ mod tests {
                 (0, midly::MetaMessage::TimeSignature(6, 3, 24, 8)),
                 (576, midly::MetaMessage::TimeSignature(2, 2, 24, 8)),
             ],
-            &[(0, 60, 48), (240, 62, 48), (288, 64, 48), (576, 65, 48), (767, 67, 48), (960, 69, 48)],
+            &[
+                (0, 60, 48),
+                (240, 62, 48),
+                (288, 64, 48),
+                (576, 65, 48),
+                (767, 67, 48),
+                (960, 69, 48),
+            ],
         );
         // The note at 767 is a hair early for the bar line at 768.
         assert_eq!(bars(&song), vec![0, 0, 1, 2, 3, 4]);

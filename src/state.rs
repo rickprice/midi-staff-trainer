@@ -60,7 +60,10 @@ mod tests {
 
     #[test]
     fn roundtrip_with_range() {
-        let original = AppState { training_low: Some(48), training_high: Some(72) };
+        let original = AppState {
+            training_low: Some(48),
+            training_high: Some(72),
+        };
         let text = toml::to_string_pretty(&original).expect("serialise");
         let restored: AppState = toml::from_str(&text).expect("deserialise");
         assert_eq!(restored, original);
@@ -88,7 +91,10 @@ mod tests {
     #[test]
     fn save_and_reload_via_toml() {
         let path = PathBuf::from("/tmp/midi-staff-trainer-test-state/state.toml");
-        let original = AppState { training_low: Some(41), training_high: Some(65) };
+        let original = AppState {
+            training_low: Some(41),
+            training_high: Some(65),
+        };
         write_state(&path, &original);
         let restored = read_state(&path);
         assert_eq!(restored, original);
