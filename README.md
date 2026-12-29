@@ -37,7 +37,7 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 - Response latency tracking: fast answers (< 1500 ms) advance the note up a box; slow correct answers stay; wrong answers reset to box 0
 
 ### MIDI file mode
-- Open any `.mid` file via the file picker
+- Open any `.mid` or `.midi` file with the **Load MIDI** button
 - Note durations (whole/half/quarter/eighth/sixteenth) preserved from the file
 - Time signature read from the file
 
@@ -94,7 +94,7 @@ It closes in an orderly way on SIGTERM (which `systemctl stop` sends), SIGINT (C
 
 - Linux with ALSA
 - A MIDI keyboard connected via USB or hardware MIDI
-- [Nix](https://nixos.org/) (recommended) or a Rust toolchain with the system libraries below
+- [Nix](https://nixos.org/) (recommended), or Rust 1.96 or newer with the system libraries below
 
 System libraries required (all provided automatically by `nix develop` / `nix run`):
 
@@ -103,13 +103,30 @@ System libraries required (all provided automatically by `nix develop` / `nix ru
 | `alsa-lib` | MIDI input via ALSA |
 | `libxkbcommon` | Keyboard input handling |
 | `libx11`, `libxcursor`, `libxrandr`, `libxi` | X11 window integration |
+| `wayland` | Wayland window integration |
 | `libGL` | OpenGL rendering (egui back-end) |
+| `dbus` | File picker, through the desktop's XDG portal (`zenity` is used if there is no portal) |
+| `fontconfig` | Finds a system font for characters the built-in fonts lack (optional) |
+
+## Installing
+
+With Nix, run the latest version without installing it:
+
+```sh
+nix run github:rickprice/midi-staff-trainer
+```
+
+Or install the latest release from [crates.io](https://crates.io/crates/midi-staff-trainer) with Cargo, after installing the [system libraries](#requirements):
+
+```sh
+cargo install --locked midi-staff-trainer
+```
 
 ## Building
 
 ### With Nix (recommended)
 
-Run the app directly:
+Run the app from your clone:
 
 ```sh
 nix run
@@ -126,7 +143,7 @@ With [direnv](https://direnv.net/), run `direnv allow` once and the development 
 
 ### Without Nix
 
-Install the system libraries (`libasound2-dev`, `libxkbcommon-dev`, `libx11-dev`, `libgl-dev` or your distro's equivalents), then:
+Install the system libraries (on Debian and Ubuntu `pkg-config`, `libasound2-dev`, `libxkbcommon-x11-0`, `libxcursor1`, `libxrandr2`, `libxi6`, `libgl1`, `libegl1` and `libdbus-1-3`; other distros have equivalents), then:
 
 ```sh
 cargo build --release

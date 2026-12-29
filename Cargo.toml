@@ -1,6 +1,6 @@
 [package]
 name = "midi-staff-trainer"
-version = "0.4.16"
+version = "0.4.17"
 edition = "2024"
 description = "Interactive MIDI keyboard to musical staff trainer"
 license = "BSD-3-Clause"
@@ -8,15 +8,15 @@ repository = "https://github.com/rickprice/midi-staff-trainer"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-eframe = "0.36"
-egui = "0.36"
+eframe = "0.38"
+egui = "0.38"
 midly = "0.5"
-midir = "0.10"
-rand = "0.8"
-rfd = "0.15"
+midir = "0.11"
+rand = "0.10"
+rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
-signal-hook = "0.3"
-toml = "0.8"
+signal-hook = "0.4"
+toml = "1"
 
 [profile.release]
 opt-level = 3
