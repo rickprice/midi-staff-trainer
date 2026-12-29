@@ -16,7 +16,8 @@
       # Single source of truth for the version: Cargo.toml.
       cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
 
-      # winit/eframe dlopen these at runtime rather than linking them, so
+      # winit/eframe (and rfd for dbus, which opens the file picker) dlopen
+      # these at runtime rather than linking them, so
       # they must be findable at run time (rpath for the package,
       # LD_LIBRARY_PATH for the dev shell), not just at build time.
       runtimeLibsFor =
@@ -28,6 +29,8 @@
           libxcursor
           libxrandr
           libxi
+          dbus
+          fontconfig
         ];
     in
     {
