@@ -227,6 +227,23 @@ impl Practice {
         self.timed_step != Some(TIMED_STEPS.len() - 1)
     }
 
+    /// Whether `midi` is in the first chord of the stage after this one.
+    pub fn next_stage_starts_with(&self, midi: u8) -> bool {
+        if !self.has_next_stage() {
+            return false;
+        }
+        let start = if self.first + self.group < self.bars.len() {
+            self.bars[self.first + 1].start
+        } else {
+            0 // longer groups and timed stages begin with the first bar
+        };
+        let notes = &self.notes[start..];
+        notes
+            .iter()
+            .take_while(|n| n.onset == notes[0].onset)
+            .any(|n| n.midi == midi)
+    }
+
     pub fn has_previous_stage(&self) -> bool {
         self.group > 1 || self.first > 0 || self.timed_step.is_some()
     }
