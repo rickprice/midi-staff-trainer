@@ -89,6 +89,8 @@ enum Feedback {
         got: Note,
     },
     OutOfRange(Note),
+    /// A key too many after the last note of a practice stage.
+    Extra(Note),
     /// Right note, wrong moment (timed practice only).
     OffBeat {
         note: Note,
@@ -319,6 +321,24 @@ impl TrainerApp {
         self.played_tempo.interrupt();
     }
 
+    /// Changes how many notes a page holds.  The notes already played stay where
+    /// they are if there is room for them.
+    fn resize_page(&mut self, page_size: usize) {
+        self.page_size = page_size;
+        if self.page_cursor >= page_size {
+            self.page_cursor = 0;
+            self.page.clear();
+        }
+        let upcoming = self.peek_notes(page_size - self.page_cursor);
+        self.page.truncate(self.page_cursor);
+        self.page.extend(upcoming);
+        self.current_note = self
+            .page
+            .get(self.page_cursor)
+            .copied()
+            .unwrap_or(self.current_note);
+    }
+
     /// Shows a song from its start.  Practice starts over with the new song.
     fn reset_page(&mut self) {
         self.played_tempo = PlayedTempo::default();
@@ -372,6 +392,22 @@ impl TrainerApp {
             }
             // The player has already started over.
             self.change_stage(Practice::restart_stage);
+        }
+        // A stage is only passed once its last note has been shown for a moment,
+        // so that a slip on that note still counts.  The first note of the next
+        // stage is no slip: the player is simply playing on.
+        if matches!(self.feedback, Feedback::Correct(_))
+            && self
+                .practice
+                .as_ref()
+                .is_some_and(|p| p.on_last_note() && !p.next_stage_starts_with(played))
+        {
+            self.score.attempts += 1;
+            self.feedback = Feedback::Extra(Note::new(played));
+            self.correct_at = None;
+            self.last_key_result = Some((played, false, now));
+            self.note_mistake(now);
+            return;
         }
         // If the previous note was correct and the display delay is still running,
         // advance immediately so the player doesn't have to wait for the animation.
@@ -673,7 +709,7 @@ impl TrainerApp {
             let note_color = match i.cmp(&self.page_cursor) {
                 Ordering::Less => Color32::from_gray(80),
                 Ordering::Equal => match self.feedback {
-                    Feedback::Correct(_) => GREEN,
+                    Feedback::Correct(_) | Feedback::Extra(_) => GREEN,
                     Feedback::Wrong { .. } | Feedback::OutOfRange(_) if wrong_ghost.is_some() => {
                         GREEN
                     }
@@ -913,6 +949,10 @@ impl TrainerApp {
             }
             Feedback::Wrong { expected, got } => {
                 ui.colored_label(RED, format!("Wrong — expected {expected}, got {got}."));
+                ui.colored_label(RED, format!("Starting {stage} again."));
+            }
+            Feedback::Extra(got) => {
+                ui.colored_label(RED, format!("Wrong — {got} was one note too many."));
                 ui.colored_label(RED, format!("Starting {stage} again."));
             }
             Feedback::OffBeat { note, early } => {
@@ -1490,7 +1530,7 @@ impl eframe::App for TrainerApp {
                                 self.skip_note();
                             }
                         }
-                        Feedback::OffBeat { .. } => {} // only happens in practice
+                        Feedback::OffBeat { .. } | Feedback::Extra(_) => {} // only happen in practice
                         Feedback::OutOfRange(note) => {
                             let (lo, hi) = self.song.as_random()
                                 .map_or((0, 127), |r| (r.active_low, r.active_high));
@@ -1523,10 +1563,7 @@ impl eframe::App for TrainerApp {
             };
             let new_page_size = self.draw_staff(ui.painter(), staff_rect);
             if new_page_size != self.page_size {
-                self.page_size = new_page_size;
-                self.page = self.peek_notes(self.page_size);
-                self.page_cursor = 0;
-                self.current_note = self.page.first().copied().unwrap_or(self.current_note);
+                self.resize_page(new_page_size);
             }
             self.draw_played_tempo(ui.painter(), staff_rect);
             if let Some(kb) = kb_rect {
@@ -1661,6 +1698,57 @@ mod tests {
         app.update_practice(wrong + Duration::from_millis(WRONG_DISPLAY_MS));
         assert_eq!((stage(&app), app.progress()), (2, Some((0, 4))));
         assert_eq!(app.current_note.midi, first);
+    }
+
+    #[test]
+    fn extra_key_after_the_last_note_restarts_the_stage() {
+        for delay in [20, 400] {
+            let mut app = practising_app();
+            let bar: Vec<u8> = app.page.iter().map(|n| n.midi).collect();
+            let mut now = Instant::now();
+            for &midi in &bar {
+                now += Duration::from_millis(300);
+                app.handle_midi_note(midi, now);
+            }
+            assert!(matches!(app.feedback, Feedback::Correct(_)));
+            now += Duration::from_millis(delay);
+            app.handle_midi_note(127, now);
+            assert_eq!(stage(&app), 1, "a spoiled run must not complete the stage");
+            app.update_practice(now + Duration::from_millis(WRONG_DISPLAY_MS));
+            assert_eq!((stage(&app), app.progress()), (1, Some((0, 4))));
+        }
+    }
+
+    #[test]
+    fn next_stage_can_start_while_the_last_note_is_still_shown() {
+        let mut app = practising_app();
+        let next = app.practice.as_ref().unwrap().notes()[4].midi;
+        let mut now = Instant::now();
+        for _ in 0..4 {
+            if matches!(app.feedback, Feedback::Correct(_)) {
+                app.advance_to_next();
+            }
+            app.handle_midi_note(app.current_note.midi, now);
+            now += Duration::from_millis(300);
+        }
+        app.handle_midi_note(next, now);
+        assert_eq!((stage(&app), app.progress()), (2, Some((0, 4))));
+        assert!(matches!(app.feedback, Feedback::Correct(_)));
+    }
+
+    #[test]
+    fn resizing_keeps_the_played_notes_on_the_page() {
+        let mut app = practising_app();
+        let bar: Vec<u8> = app.page.iter().map(|n| n.midi).collect();
+        app.handle_midi_note(bar[0], Instant::now());
+        app.advance_to_next();
+        app.resize_page(12);
+        let shown: Vec<u8> = app.page.iter().map(|n| n.midi).collect();
+        assert_eq!((shown, app.page_cursor), (bar.clone(), 1));
+        // Too small to keep the played note: start the page at the current one.
+        app.resize_page(1);
+        assert_eq!((app.page[0].midi, app.page_cursor), (bar[1], 0));
+        assert_eq!(app.current_note.midi, bar[1]);
     }
 
     #[test]

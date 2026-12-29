@@ -56,7 +56,7 @@ The header shows where you are in the whole process:
 
 How it works:
 
-- One run without mistakes completes a stage; any mistake goes back to the start of the current stage
+- One run without mistakes completes a stage; any mistake goes back to the start of the current stage. That includes a wrong key while the last note is still shown in green
 - Stages 1 and 2 only check the notes, so take all the time you need
 - In stage 3 the first note starts the clock, and a moving line shows when to play the next one. Notes played too early or too late count as mistakes
 - The notes of a chord may be played in any order
