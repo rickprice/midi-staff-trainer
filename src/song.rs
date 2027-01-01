@@ -495,8 +495,16 @@ impl Song {
     /// stages.  A random session has no end, so it supplies a new short piece.
     pub fn practice_piece(&mut self) -> (Vec<Note>, f32) {
         match self {
-            Song::Random(r) => (r.new_piece(), RANDOM_PIECE_BPM),
+            Song::Random(r) => (r.new_piece(), self.bpm()),
             Song::MidiFile(f) => (f.notes.clone(), f.bpm),
+        }
+    }
+
+    /// The full-speed tempo in quarter notes per minute.
+    pub fn bpm(&self) -> f32 {
+        match self {
+            Song::Random(_) => RANDOM_PIECE_BPM,
+            Song::MidiFile(f) => f.bpm,
         }
     }
 

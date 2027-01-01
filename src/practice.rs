@@ -218,6 +218,11 @@ impl Practice {
         count
     }
 
+    /// Lets the run complete the stage even though the player went back.
+    pub fn forgive_interruption(&mut self) {
+        self.interrupted = false;
+    }
+
     pub fn is_interrupted(&self) -> bool {
         self.interrupted
     }
@@ -450,6 +455,13 @@ impl Practice {
         } else {
             Timing::OnTime
         }
+    }
+
+    /// How many seconds after its exact moment the current note would come at
+    /// `now`; negative if early.  `None` when no timed run is under way.
+    pub fn offset_secs(&self, now: Instant) -> Option<f32> {
+        self.clock(now)
+            .map(|(gap, elapsed, bpm)| (elapsed - gap) * 60.0 / bpm)
     }
 
     /// How far the beat has moved from the previous note (0) to the current one

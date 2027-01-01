@@ -16,7 +16,7 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 
 ### Piano keyboard visualization
 - Full 88-key keyboard (A0–C8) at the bottom of the window, show/hide with **k**
-- Gold key = currently expected note
+- Gold key = expected note, shown once you have played it or made a mistake, so that it does not give the answer away. The same goes for the note's name below the keyboard
 - Green flash (~500 ms) = correct answer
 - Red flash (~500 ms) = wrong answer
 - Keys outside the active training range shown slightly dimmer
@@ -66,10 +66,12 @@ How it works:
 ### Without a MIDI keyboard
 Press **Space** to play the note shown on the staff, and **p** to go back:
 
-- Space stands for the right key, so your timing is what counts. It sets the tempo shown at the top right, and in the timed stages of [bar-by-bar practice](#bar-by-bar-practice) a tap too early or too late is a mistake, as on a MIDI keyboard. Press **>>** to jump to those stages
+- Name the note in your head, then press Space to check: the name appears at the bottom, and the note and its key turn green until your next press
+- Press Space on the beat, when you think you have the note. The top right shows your reading speed in notes per minute, and whether you are keeping up with the beat of the piece (80 BPM for random notes) or falling behind. Every note of a chord counts towards the reading speed
+- In the timed stages of [bar-by-bar practice](#bar-by-bar-practice) the beat is that of the stage, and you also see how early or late each press was. It never counts as a mistake. Press **>>** to jump to those stages
 - One press plays a whole chord
 - Space completes practice stages, but leaves the score and the spaced-repetition boxes alone, because it cannot tell whether you read the note correctly
-- Going back is never a mistake. In a timed stage it stops the beat until you play the next note, and you then have to play the stage once more without going back
+- Going back is never a mistake, and hides the answer again. In a timed stage it stops the beat until you play the next note. If you play that stage on a MIDI keyboard, you then have to play it once more without going back
 - In bar-by-bar practice, going back stops at the start of the stage
 
 ### General

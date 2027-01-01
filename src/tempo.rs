@@ -6,32 +6,36 @@ use std::time::Instant;
 /// even out single notes, short enough to follow a change of speed.
 const WINDOW_BEATS: f32 = 4.0;
 
-/// Measures how fast the player is actually playing, in quarter notes per minute.
+/// Measures how fast the player is actually playing.
 #[derive(Default)]
 pub struct PlayedTempo {
-    /// `(start of the note in the piece, when it was played)`, one per chord.
-    played: VecDeque<(f32, Instant)>,
+    /// `(start of the note in the piece, when it was played, number of notes)`,
+    /// one per chord.
+    played: VecDeque<(f32, Instant, u16)>,
+    /// Quarter notes per minute.
     bpm: Option<f32>,
+    notes_per_minute: Option<f32>,
 }
 
 impl PlayedTempo {
     pub fn record(&mut self, note: &Note, now: Instant) {
-        if self
-            .played
-            .back()
-            .is_some_and(|&(start, _)| note.start <= start)
-        {
-            return; // another note of the same chord
+        match self.played.back_mut() {
+            // Another note of the same chord.
+            Some((start, _, count)) if note.start <= *start => *count += 1,
+            _ => self.played.push_back((note.start, now, 1)),
         }
-        self.played.push_back((note.start, now));
         // Keep the shortest run of notes that still spans the window.
         while self.played.len() > 2 && note.start - self.played[1].0 >= WINDOW_BEATS {
             self.played.pop_front();
         }
-        let (start, when) = self.played[0];
-        let seconds = now.saturating_duration_since(when).as_secs_f32();
+        let (start, when, _) = self.played[0];
+        let (end, last, _) = self.played[self.played.len() - 1];
+        let seconds = last.saturating_duration_since(when).as_secs_f32();
         if self.played.len() > 1 && seconds > 0.0 {
-            self.bpm = Some((note.start - start) * 60.0 / seconds);
+            self.bpm = Some((end - start) * 60.0 / seconds);
+            // The first chord only starts the clock.
+            let notes: u16 = self.played.iter().skip(1).map(|p| p.2).sum();
+            self.notes_per_minute = Some(f32::from(notes) * 60.0 / seconds);
         }
     }
 
@@ -43,6 +47,11 @@ impl PlayedTempo {
 
     pub fn bpm(&self) -> Option<f32> {
         self.bpm
+    }
+
+    /// Reading speed: every note counts, also within a chord.
+    pub fn notes_per_minute(&self) -> Option<f32> {
+        self.notes_per_minute
     }
 }
 
@@ -87,6 +96,8 @@ mod tests {
             &[(0.0, 0), (1.0, 1000), (1.0, 1030), (1.5, 1500), (3.5, 3500)],
         );
         assert_bpm(&tempo, 60.0);
+        // Four notes in the 3.5 seconds after the first one.
+        assert!((tempo.notes_per_minute().unwrap() - 4.0 * 60.0 / 3.5).abs() < 0.1);
     }
 
     #[test]
