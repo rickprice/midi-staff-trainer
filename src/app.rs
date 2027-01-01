@@ -25,6 +25,11 @@ const WRONG_DISPLAY_MS: u64 = 1500;
 /// they do not count towards the new try.
 const MISTAKE_GRACE_MS: u64 = 150;
 
+const TAP_HINT: &str = "No MIDI keyboard? Space plays the note and shows its name, p goes back.";
+
+/// Share of the piece's tempo that still counts as keeping up with it.
+const KEEPING_UP: f32 = 0.95;
+
 const GOLD: Color32 = Color32::from_rgb(212, 175, 55);
 const GREEN: Color32 = Color32::from_rgb(50, 180, 80);
 const RED: Color32 = Color32::from_rgb(210, 60, 60);
@@ -67,6 +72,18 @@ pub struct TrainerApp {
     /// When the practice mistake that is being shown was made.
     mistake_at: Option<Instant>,
     played_tempo: PlayedTempo,
+    /// Present while playing with the space bar.  That cannot show that a note was
+    /// read correctly, so it never changes the score or boxes.
+    last_tap: Option<Tap>,
+}
+
+/// What the space bar played last, revealed so the player can check their guess.
+struct Tap {
+    /// The notes of the chord, or the single note.
+    notes: Vec<Note>,
+    /// Seconds after the beat (negative: before it), and whether that is within
+    /// the margin.  Only in a timed stage, and not for its first note.
+    timing: Option<(f32, Timing)>,
 }
 
 #[derive(Default)]
@@ -167,6 +184,7 @@ impl TrainerApp {
             practice: None,
             mistake_at: None,
             played_tempo: PlayedTempo::default(),
+            last_tap: None,
             training_low: app_state.training_low,
             training_high: app_state.training_high,
             saved_state: app_state,
@@ -303,7 +321,108 @@ impl TrainerApp {
 
     /// Leaves out the current note without playing it.
     fn skip_note(&mut self) {
+        self.last_tap = None;
         self.advance_to_next();
+        self.played_tempo.interrupt();
+    }
+
+    /// Plays the current note, or the whole chord, without a MIDI keyboard.  The
+    /// pitch is taken to be right, and the timing is shown but never a mistake.
+    fn tap(&mut self, now: Instant) {
+        if self.mistake_at.is_some() {
+            return; // a mistake on the MIDI keyboard is still being shown
+        }
+        if matches!(self.feedback, Feedback::Correct(_)) {
+            self.advance_to_next();
+        }
+        if self.is_complete() {
+            return;
+        }
+        let timing = self
+            .practice
+            .as_ref()
+            .and_then(|p| Some((p.offset_secs(now)?, p.timing(now))));
+        let mut notes = Vec::new();
+        let onset = self.current_note.onset;
+        while !self.is_complete() && self.current_note.onset == onset {
+            let note = self.current_note;
+            notes.push(note);
+            self.played_tempo.record(&note, now);
+            if let Some(p) = &mut self.practice {
+                p.mark_played(now);
+                p.forgive_interruption();
+                if p.on_last_note() {
+                    // Show that the stage is done before moving on.
+                    self.feedback = Feedback::Correct(note);
+                    self.correct_at = Some(now);
+                    break;
+                }
+            }
+            self.advance_to_next();
+        }
+        self.last_tap = Some(Tap { notes, timing });
+    }
+
+    /// The key to mark as expected.  Before the note is played that would give
+    /// the answer away.
+    fn expected_key(&self) -> Option<u8> {
+        (!matches!(self.feedback, Feedback::Waiting) && self.last_tap.is_none())
+            .then_some(self.current_note.midi)
+    }
+
+    /// Names what the space bar just played and says how well it was timed.
+    fn answer(&self) -> (String, Color32) {
+        let Some(tap) = &self.last_tap else {
+            return ("Note: ?".to_string(), GOLD);
+        };
+        let names: Vec<String> = tap.notes.iter().map(Note::to_string).collect();
+        let mut text = format!("Last note: {}", names.join(" "));
+        let mut color = GREEN;
+        if let Some((offset, timing)) = tap.timing {
+            let side = if offset < 0.0 { "early" } else { "late" };
+            let verdict = if timing == Timing::OnTime {
+                "in time"
+            } else {
+                color = GOLD;
+                "off the beat"
+            };
+            text += &format!(" — {verdict} ({:.2} s {side})", offset.abs());
+        }
+        (text, color)
+    }
+
+    fn show_answer(&self, ui: &mut egui::Ui) {
+        let (text, color) = self.answer();
+        ui.colored_label(color, text);
+    }
+
+    /// Returns to the previous note or chord.  This is never a mistake, but after
+    /// one it starts the stage again, like waiting does.
+    fn go_back(&mut self) {
+        if self.mistake_at.is_some() {
+            self.change_stage(Practice::restart_stage);
+            return;
+        }
+        self.last_tap = None;
+        // A note shown as correct has not been left yet.
+        let undo = matches!(self.feedback, Feedback::Correct(_));
+        let count = match &mut self.practice {
+            Some(p) => p.go_back(undo),
+            None => self.song.go_back(undo),
+        };
+        if count == 0 && !undo {
+            return;
+        }
+        let Some(cursor) = self.page_cursor.checked_sub(count) else {
+            self.load_page();
+            return;
+        };
+        self.page_cursor = cursor;
+        self.current_note = self.page[cursor];
+        self.feedback = Feedback::Waiting;
+        self.correct_at = None;
+        self.note_shown_at = Some(Instant::now());
+        self.last_key_result = None;
         self.played_tempo.interrupt();
     }
 
@@ -341,6 +460,7 @@ impl TrainerApp {
 
     /// Shows a song from its start.  Practice starts over with the new song.
     fn reset_page(&mut self) {
+        self.last_tap = None;
         self.played_tempo = PlayedTempo::default();
         if self.practice.is_some() {
             self.start_practice();
@@ -356,6 +476,7 @@ impl TrainerApp {
     }
 
     fn toggle_practice(&mut self) {
+        self.last_tap = None;
         if self.practice.take().is_some() {
             self.load_page();
         } else {
@@ -365,6 +486,7 @@ impl TrainerApp {
 
     /// Moves to another practice stage, or back to the start of this one.
     fn change_stage(&mut self, change: fn(&mut Practice)) {
+        self.last_tap = None;
         if let Some(p) = &mut self.practice {
             change(p);
             self.load_page();
@@ -393,6 +515,7 @@ impl TrainerApp {
             // The player has already started over.
             self.change_stage(Practice::restart_stage);
         }
+        self.last_tap = None;
         // A stage is only passed once its last note has been shown for a moment,
         // so that a slip on that note still counts.  The first note of the next
         // stage is no slip: the player is simply playing on.
@@ -493,6 +616,7 @@ impl TrainerApp {
                 .practice
                 .as_ref()
                 .is_some_and(|p| p.timing(now) == Timing::Late)
+            && self.last_tap.is_none()
         {
             self.score.attempts += 1;
             self.miss_beat(false, now);
@@ -502,6 +626,7 @@ impl TrainerApp {
     /// A key outside the training range: never scored, but drawn on the staff
     /// like any other wrong note as long as it lies close enough to a staff.
     fn handle_out_of_range_note(&mut self, played: u8) {
+        self.last_tap = None;
         // As in `handle_midi_note`: the player has already moved on from the
         // note they just got right.
         if matches!(self.feedback, Feedback::Correct(_)) {
@@ -691,6 +816,10 @@ impl TrainerApp {
         let note_r = line_spacing * 0.45;
         let ledger_hw = note_r * 2.2;
         let ledger_stroke = Stroke::new(1.5_f32, staff_color);
+        // The notes just played with the space bar stay green until the next ones.
+        let played = self.page_cursor + usize::from(matches!(self.feedback, Feedback::Correct(_)));
+        let tapped_from =
+            played.saturating_sub(self.last_tap.as_ref().map_or(0, |t| t.notes.len()));
         let wrong_note = wrong_flash_note(self.last_key_result, Instant::now()).map(Note::new);
 
         for (i, note) in self.page.iter().take(page_size).enumerate() {
@@ -707,6 +836,7 @@ impl TrainerApp {
             // drawn beside it in red.
             let wrong_ghost = if is_current { wrong_note } else { None };
             let note_color = match i.cmp(&self.page_cursor) {
+                Ordering::Less if i >= tapped_from => GREEN,
                 Ordering::Less => Color32::from_gray(80),
                 Ordering::Equal => match self.feedback {
                     Feedback::Correct(_) | Feedback::Extra(_) => GREEN,
@@ -853,21 +983,54 @@ impl TrainerApp {
         page_size
     }
 
-    /// Shows how fast the player is playing in the top right corner.
+    /// Whether the player reads fast enough for the beat of the piece, or of the
+    /// timed stage.
+    fn pace(&self) -> Option<(String, Color32)> {
+        let bpm = self.played_tempo.bpm()?;
+        let goal = self
+            .practice
+            .as_ref()
+            .and_then(Practice::target_bpm)
+            .unwrap_or_else(|| self.song.bpm());
+        Some(if bpm >= goal * KEEPING_UP {
+            (
+                format!("{bpm:.0} BPM, keeping up with the {goal:.0} BPM beat"),
+                GREEN,
+            )
+        } else {
+            (format!("{bpm:.0} BPM, behind the {goal:.0} BPM beat"), GOLD)
+        })
+    }
+
+    /// Shows how fast the player is playing in the top right corner.  With the
+    /// space bar it is about reading, so that shows the reading speed.
     fn draw_played_tempo(&self, painter: &Painter, rect: Rect) {
-        let bpm = self
-            .played_tempo
-            .bpm()
-            .map_or_else(|| "–".to_string(), |b| format!("{b:.0}"));
+        let number = |n: Option<f32>| n.map_or_else(|| "–".to_string(), |n| format!("{n:.0}"));
+        let headline = if self.last_tap.is_some() {
+            let speed = number(self.played_tempo.notes_per_minute());
+            format!("Reading {speed} notes per minute")
+        } else {
+            format!("Playing at {} BPM", number(self.played_tempo.bpm()))
+        };
         let corner = rect.right_top() + egui::vec2(-12.0, 6.0);
         let playing = painter.text(
             corner,
             egui::Align2::RIGHT_TOP,
-            format!("Playing at {bpm} BPM"),
+            headline,
             FontId::proportional(20.0),
             Color32::from_gray(200),
         );
-        if let Some(p) = &self.practice
+        if self.last_tap.is_some() {
+            if let Some((text, color)) = self.pace() {
+                painter.text(
+                    playing.right_bottom(),
+                    egui::Align2::RIGHT_TOP,
+                    text,
+                    FontId::proportional(14.0),
+                    color,
+                );
+            }
+        } else if let Some(p) = &self.practice
             && let (Some(target), Some(margin)) = (p.target_bpm(), p.margin_pct())
         {
             painter.text(
@@ -883,7 +1046,7 @@ impl TrainerApp {
     /// Header row that turns practice on and off and moves between its stages.
     fn practice_controls(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.practice else {
-            if ui.small_button("Practice Bar by Bar [P]").clicked() {
+            if ui.small_button("Practice Bar by Bar [b]").clicked() {
                 self.toggle_practice();
             }
             return;
@@ -916,7 +1079,7 @@ impl TrainerApp {
         ) {
             self.change_stage(Practice::next_level);
         }
-        if button("Exit Practice [P]", "Back to normal play", true) {
+        if button("Exit Practice [b]", "Back to normal play", true) {
             self.toggle_practice();
         }
     }
@@ -934,15 +1097,27 @@ impl TrainerApp {
                     "play it without a mistake to move on."
                 };
                 ui.label(format!("Note {}/{total} of {stage} — {hint}", idx + 1));
-                ui.colored_label(GOLD, format!("Note: {}", self.current_note));
+                if matches!(self.feedback, Feedback::Waiting) {
+                    self.show_answer(ui);
+                } else {
+                    ui.colored_label(GOLD, format!("Note: {}", self.current_note));
+                }
+                ui.weak(TAP_HINT);
             }
             Feedback::Correct(note) => {
-                let text = if p.on_last_note() {
+                let text = if p.is_interrupted() {
+                    format!("You went back along the way. Now play {stage} in one go.")
+                } else if self.last_tap.is_some() {
+                    format!("You reached the end of {stage}.")
+                } else if p.on_last_note() {
                     format!("Perfect! You played {stage} without a mistake.")
                 } else {
                     format!("Correct! ({note})")
                 };
                 ui.colored_label(GREEN, text);
+                if self.last_tap.is_some() {
+                    self.show_answer(ui);
+                }
                 if ui.button("Next now").clicked() {
                     self.advance_to_next();
                 }
@@ -986,7 +1161,12 @@ impl TrainerApp {
         let flash: Option<(u8, bool)> = self.last_key_result.and_then(|(m, ok, when)| {
             (when.elapsed() < Duration::from_millis(KEY_FLASH_MS)).then_some((m, ok))
         });
-        let expected = self.current_note.midi;
+        let expected = self.expected_key();
+        let tapped = |midi| {
+            self.last_tap
+                .as_ref()
+                .is_some_and(|t| t.notes.iter().any(|n| n.midi == midi))
+        };
 
         // White keys.
         for midi in MIDI_MIN..=MIDI_MAX {
@@ -999,7 +1179,9 @@ impl TrainerApp {
                 Pos2::new(x + white_width - 1.0, key_top + key_height),
             );
             let in_range = range.is_none_or(|(lo, hi)| midi >= lo && midi <= hi);
-            let base = if in_range {
+            let base = if tapped(midi) {
+                GREEN
+            } else if in_range {
                 Color32::from_gray(245)
             } else {
                 Color32::from_gray(160)
@@ -1024,7 +1206,9 @@ impl TrainerApp {
                 Pos2::new(x_center + black_width * 0.5, key_top + black_height),
             );
             let in_range = range.is_none_or(|(lo, hi)| midi >= lo && midi <= hi);
-            let base = if in_range {
+            let base = if tapped(midi) {
+                GREEN
+            } else if in_range {
                 Color32::from_gray(20)
             } else {
                 Color32::from_gray(70)
@@ -1109,6 +1293,37 @@ fn draw_practice_overview(ui: &mut egui::Ui, overview: &Overview, complete: bool
     );
 }
 
+/// Takes the keys that play a note and go back out of the input, and returns how
+/// often each was pressed.  Taking them keeps Space from also clicking a button
+/// that has the focus.
+fn take_note_keys(input: &mut egui::InputState) -> (usize, usize) {
+    let (mut taps, mut back) = (0, 0);
+    input.events.retain(|event| match event {
+        egui::Event::Key {
+            key: egui::Key::Space,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } if modifiers.is_none() => {
+            // Holding the key down is one note, not many.
+            taps += usize::from(!repeat);
+            false
+        }
+        egui::Event::Key {
+            key: egui::Key::P,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none() => {
+            back += 1;
+            false
+        }
+        _ => true,
+    });
+    (taps, back)
+}
+
 fn piano_is_black(midi: u8) -> bool {
     matches!(midi % 12, 1 | 3 | 6 | 8 | 10)
 }
@@ -1175,13 +1390,18 @@ fn draw_ledger_lines(
     }
 }
 
-fn piano_key_color(midi: u8, expected: u8, flash: Option<(u8, bool)>, base: Color32) -> Color32 {
+fn piano_key_color(
+    midi: u8,
+    expected: Option<u8>,
+    flash: Option<(u8, bool)>,
+    base: Color32,
+) -> Color32 {
     if let Some((flash_midi, correct)) = flash
         && flash_midi == midi
     {
         return if correct { GREEN } else { RED };
     }
-    if midi == expected { GOLD } else { base }
+    if Some(midi) == expected { GOLD } else { base }
 }
 
 fn draw_treble_clef(painter: &Painter, x0: f32, cy: f32, s: f32, color: Color32) {
@@ -1232,12 +1452,22 @@ impl eframe::App for TrainerApp {
             }
         }
 
-        let (r_pressed, ctrl_r_pressed, k_pressed, p_pressed, esc_pressed) = ctx.input(|i| {
+        let (taps, back) = ctx.input_mut(take_note_keys);
+        if matches!(self.mode, AppMode::Playing) {
+            for _ in 0..taps {
+                self.tap(Instant::now());
+            }
+            for _ in 0..back {
+                self.go_back();
+            }
+        }
+
+        let (r_pressed, ctrl_r_pressed, k_pressed, b_pressed, esc_pressed) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::R) && !i.modifiers.ctrl,
                 i.key_pressed(egui::Key::R) && i.modifiers.ctrl,
                 i.key_pressed(egui::Key::K),
-                i.key_pressed(egui::Key::P),
+                i.key_pressed(egui::Key::B),
                 i.key_pressed(egui::Key::Escape),
             )
         });
@@ -1250,7 +1480,7 @@ impl eframe::App for TrainerApp {
         if r_pressed && matches!(self.mode, AppMode::Playing) && self.song.as_random().is_some() {
             self.begin_range_setting();
         }
-        if p_pressed && matches!(self.mode, AppMode::Playing) {
+        if b_pressed && matches!(self.mode, AppMode::Playing) {
             self.toggle_practice();
         }
         if esc_pressed {
@@ -1278,7 +1508,9 @@ impl eframe::App for TrainerApp {
         if self
             .practice
             .as_ref()
-            .is_some_and(|p| p.beat_position(Instant::now()).is_some())
+            .and_then(|p| p.beat_position(Instant::now()))
+            // With the space bar nothing happens once the line has arrived.
+            .is_some_and(|position| position < 1.0 || self.last_tap.is_none())
         {
             ctx.request_repaint(); // the beat line is moving
         }
@@ -1373,7 +1605,7 @@ impl eframe::App for TrainerApp {
                             self.score.correct, self.score.attempts, accuracy_str,
                         ));
                         if mode_state.is_none() {
-                            if ui.small_button("Set Range [R]").clicked() {
+                            if ui.small_button("Set Range [r]").clicked() {
                                 self.begin_range_setting();
                             }
                             if range_info.as_ref().is_some_and(|(_, changed)| *changed)
@@ -1390,9 +1622,9 @@ impl eframe::App for TrainerApp {
                         self.restart_song();
                     }
                     let kb_label = if self.show_keyboard {
-                        "Hide Keys [K]"
+                        "Hide Keys [k]"
                     } else {
-                        "Show Keys [K]"
+                        "Show Keys [k]"
                     };
                     if ui.small_button(kb_label).clicked() {
                         self.show_keyboard = !self.show_keyboard;
@@ -1450,13 +1682,18 @@ impl eframe::App for TrainerApp {
                 ui.add_space(12.0);
 
                 if song_is_complete {
-                    let message = if self.practice.is_some() {
+                    let message = if self.last_tap.is_some() {
+                        "Complete! You reached the end.".to_string()
+                    } else if self.practice.is_some() {
                         "Practice complete! You played the whole piece perfectly, in time and at full tempo.".to_string()
                     } else {
                         let total = self.progress().map_or(0, |(_, t)| t);
                         format!("Complete! {}/{} notes correct{}.", self.score.correct, total, accuracy_str)
                     };
                     ui.colored_label(Color32::from_rgb(50, 180, 80), message);
+                    if self.last_tap.is_some() {
+                        self.show_answer(ui);
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("Restart [Ctrl+R]").clicked() {
                             self.restart_song();
@@ -1487,10 +1724,8 @@ impl eframe::App for TrainerApp {
                                     "Play the note shown on the staff.  [Box {current_box}  |  fast threshold: {FAST_THRESHOLD_MS}ms]"
                                 ));
                             }
-                            ui.colored_label(
-                                Color32::from_rgb(212, 175, 55),
-                                format!("Note: {}", self.current_note),
-                            );
+                            self.show_answer(ui);
+                            ui.weak(TAP_HINT);
                             if ui.button("Skip").clicked() {
                                 self.skip_note();
                             }
@@ -1800,6 +2035,228 @@ mod tests {
         app.toggle_practice();
         let after: Vec<u8> = app.page.iter().take(4).map(|n| n.midi).collect();
         assert_eq!(before, after);
+    }
+
+    // ── Playing with the space bar ────────────────────────────────────────────
+
+    #[test]
+    fn taps_move_through_random_notes_without_scoring_and_back_again() {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        app.resize_page(4);
+        let boxes = app.song.as_random().unwrap().state().boxes;
+        let notes: Vec<u8> = app.peek_notes(7).iter().map(|n| n.midi).collect();
+        let t0 = Instant::now();
+        for (i, &midi) in (0..).zip(&notes[..6]) {
+            assert_eq!(app.current_note.midi, midi);
+            app.tap(t0 + Duration::from_millis(500) * i);
+        }
+        assert!((app.played_tempo.bpm().unwrap() - 120.0).abs() < 0.5);
+        assert_eq!((app.score.correct, app.score.attempts), (0, 0));
+        assert_eq!(app.song.as_random().unwrap().state().boxes, boxes);
+        for &midi in notes[..6].iter().rev() {
+            app.go_back();
+            assert_eq!(app.current_note.midi, midi);
+            assert_eq!(app.page[app.page_cursor].midi, midi);
+        }
+        app.go_back();
+        assert_eq!(app.current_note.midi, notes[0], "nothing comes before");
+        assert_eq!(app.peek_notes(7).len(), 7);
+    }
+
+    #[test]
+    fn going_back_from_a_note_just_played_returns_to_it() {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        let first = app.current_note.midi;
+        app.handle_midi_note(first, Instant::now());
+        app.go_back();
+        assert_eq!((app.current_note.midi, app.page_cursor), (first, 0));
+        assert!(matches!(app.feedback, Feedback::Waiting));
+    }
+
+    #[test]
+    fn a_tap_plays_a_whole_chord_and_going_back_returns_to_its_start() {
+        let chord = |midi, onset| Note {
+            onset,
+            start: f32::from(u8::try_from(onset).unwrap()),
+            ..Note::new(midi)
+        };
+        let notes = vec![chord(60, 0), chord(64, 0), chord(67, 1), chord(71, 1)];
+        let mut app = practising_app();
+        app.practice = Practice::new(notes, 60.0, app.config.timing_margins());
+        app.load_page();
+        let now = Instant::now();
+        app.tap(now);
+        assert_eq!(app.progress(), Some((2, 4)));
+        // Half of the next chord on the MIDI keyboard.
+        app.handle_midi_note(67, now);
+        app.go_back();
+        assert_eq!(app.progress(), Some((2, 4)));
+        app.go_back();
+        assert_eq!((app.progress(), app.page_cursor), (Some((0, 4)), 0));
+        app.tap(now);
+        app.tap(now);
+        assert!(matches!(app.feedback, Feedback::Correct(_)));
+        app.go_back();
+        assert_eq!(app.progress(), Some((2, 4)), "the whole chord is undone");
+    }
+
+    /// An app at the first timed stage of a random piece, and its beat.
+    fn timed_app() -> (TrainerApp, Duration) {
+        let mut app = practising_app();
+        for _ in 0..4 {
+            app.change_stage(Practice::next_level);
+        }
+        let bpm = app.practice.as_ref().unwrap().target_bpm().unwrap();
+        (app, Duration::from_secs_f32(60.0 / bpm))
+    }
+
+    #[test]
+    fn taps_in_time_complete_a_timed_stage() {
+        let (mut app, beat) = timed_app();
+        let before = stage(&app);
+        let t0 = Instant::now();
+        for i in 0..16 {
+            app.tap(t0 + beat * i);
+        }
+        assert!(matches!(app.feedback, Feedback::Correct(_)));
+        app.tap(t0 + beat * 16);
+        assert_eq!((stage(&app), app.progress()), (before + 1, Some((1, 16))));
+        assert_eq!(app.score.attempts, 0);
+    }
+
+    #[test]
+    fn taps_off_the_beat_are_shown_but_are_no_mistakes() {
+        for (factor, expected) in [
+            (0.5, Timing::Early),
+            (1.0, Timing::OnTime),
+            (3.0, Timing::Late),
+        ] {
+            let (mut app, beat) = timed_app();
+            let t0 = Instant::now();
+            app.tap(t0);
+            assert!(app.last_tap.as_ref().unwrap().timing.is_none());
+            let now = t0 + beat.mul_f32(factor);
+            app.update_practice(now);
+            app.tap(now);
+            let (offset, timing) = app.last_tap.as_ref().unwrap().timing.unwrap();
+            assert_eq!(timing, expected);
+            assert!((offset - beat.as_secs_f32() * (factor - 1.0)).abs() < 0.01);
+            assert!(app.mistake_at.is_none());
+            assert_eq!(app.progress(), Some((2, 16)));
+        }
+    }
+
+    #[test]
+    fn taps_show_whether_reading_keeps_up_with_the_beat() {
+        // A random piece has 80 beats a minute.
+        for (ms, notes, expected) in [
+            (700, 86.0, "86 BPM, keeping up with the 80 BPM beat"),
+            (1000, 60.0, "60 BPM, behind the 80 BPM beat"),
+        ] {
+            let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+            let t0 = Instant::now();
+            app.tap(t0);
+            assert!(app.pace().is_none());
+            for i in 1..6 {
+                app.tap(t0 + Duration::from_millis(ms) * i);
+            }
+            let speed = app.played_tempo.notes_per_minute().unwrap();
+            assert!((speed - notes).abs() < 0.5);
+            assert_eq!(app.pace().unwrap().0, expected);
+        }
+        // A timed stage has its own, slower beat.
+        let (mut app, beat) = timed_app();
+        let t0 = Instant::now();
+        app.tap(t0);
+        app.tap(t0 + beat);
+        assert_eq!(
+            app.pace().unwrap().0,
+            "40 BPM, keeping up with the 40 BPM beat"
+        );
+    }
+
+    #[test]
+    fn a_late_note_on_the_midi_keyboard_is_still_a_mistake_after_a_tap() {
+        let (mut app, beat) = timed_app();
+        let t0 = Instant::now();
+        app.tap(t0);
+        app.handle_midi_note(app.current_note.midi, t0 + beat * 3);
+        assert!(matches!(app.feedback, Feedback::OffBeat { .. }));
+        assert!(app.last_tap.is_none());
+    }
+
+    #[test]
+    fn the_answer_is_hidden_until_the_note_is_played() {
+        let mut app = TrainerApp::without_midi(Config::default(), AppState::default());
+        let first = app.current_note;
+        assert_eq!(app.expected_key(), None);
+        assert_eq!(app.answer().0, "Note: ?");
+        app.tap(Instant::now());
+        assert_eq!(app.expected_key(), None, "the next note is still a secret");
+        assert_eq!(app.answer().0, format!("Last note: {first}"));
+        app.go_back();
+        assert_eq!(app.answer().0, "Note: ?");
+        // A mistake gives the answer too.
+        app.handle_midi_note(127, Instant::now());
+        assert_eq!(app.expected_key(), Some(first.midi));
+    }
+
+    #[test]
+    fn the_last_note_of_a_stage_stays_revealed_in_the_next_one() {
+        let mut app = practising_app();
+        let last = app.page[3];
+        for _ in 0..4 {
+            app.tap(Instant::now());
+        }
+        app.advance_to_next();
+        assert_eq!(stage(&app), 2);
+        assert_eq!(app.answer().0, format!("Last note: {last}"));
+        app.change_stage(Practice::next_stage);
+        assert_eq!(app.answer().0, "Note: ?");
+    }
+
+    #[test]
+    fn a_timed_run_with_a_step_back_has_to_be_played_again() {
+        let (mut app, beat) = timed_app();
+        let before = stage(&app);
+        let t0 = Instant::now();
+        app.handle_midi_note(app.current_note.midi, t0);
+        app.handle_midi_note(app.current_note.midi, t0 + beat);
+        app.go_back();
+        assert_eq!(app.progress(), Some((1, 16)));
+        // Take all the time in the world: the next note starts the clock.
+        let t1 = t0 + beat * 20;
+        app.update_practice(t1);
+        for i in 0..15 {
+            app.handle_midi_note(app.current_note.midi, t1 + beat * i);
+        }
+        assert!(matches!(app.feedback, Feedback::Correct(_)));
+        app.advance_to_next();
+        assert_eq!((stage(&app), app.progress()), (before, Some((0, 16))));
+        // With the space bar nothing counts as a mistake, so going back is fine.
+        app.tap(t1);
+        app.go_back();
+        for i in 0..16 {
+            app.tap(t1 + beat * (20 + i));
+        }
+        app.advance_to_next();
+        assert_eq!(stage(&app), before + 1);
+    }
+
+    #[test]
+    fn going_back_works_after_the_end_of_a_song() {
+        let path = midi_file("back");
+        let mut app = app_with_file(&path);
+        for _ in 0..13 {
+            app.tap(Instant::now());
+        }
+        assert!(app.is_complete());
+        app.go_back();
+        assert_eq!(
+            (app.current_note.midi, app.progress()),
+            (71, Some((11, 12)))
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     // ── Saved state ───────────────────────────────────────────────────────────
@@ -2203,80 +2660,80 @@ mod tests {
 
     #[test]
     fn non_expected_key_with_no_flash_returns_base() {
-        let color = piano_key_color(60, 62, None, BASE);
+        let color = piano_key_color(60, Some(62), None, BASE);
         assert_eq!(color, BASE);
     }
 
     #[test]
     fn expected_key_with_no_flash_returns_gold() {
-        let color = piano_key_color(60, 60, None, BASE);
+        let color = piano_key_color(60, Some(60), None, BASE);
         assert_eq!(color, GOLD);
     }
 
     #[test]
     fn correct_flash_on_played_key_returns_green() {
-        let color = piano_key_color(60, 60, Some((60, true)), BASE);
+        let color = piano_key_color(60, Some(60), Some((60, true)), BASE);
         assert_eq!(color, GREEN);
     }
 
     #[test]
     fn wrong_flash_on_played_key_returns_red() {
-        let color = piano_key_color(60, 60, Some((60, false)), BASE);
+        let color = piano_key_color(60, Some(60), Some((60, false)), BASE);
         assert_eq!(color, RED);
     }
 
     #[test]
     fn correct_flash_on_different_key_does_not_affect_other_keys() {
         // Flash is on MIDI 62; MIDI 60 is expected — should still show gold.
-        let color = piano_key_color(60, 60, Some((62, true)), BASE);
+        let color = piano_key_color(60, Some(60), Some((62, true)), BASE);
         assert_eq!(color, GOLD);
     }
 
     #[test]
     fn wrong_flash_on_different_key_does_not_affect_other_keys() {
         // Flash is on MIDI 62; MIDI 60 is expected — should still show gold.
-        let color = piano_key_color(60, 60, Some((62, false)), BASE);
+        let color = piano_key_color(60, Some(60), Some((62, false)), BASE);
         assert_eq!(color, GOLD);
     }
 
     #[test]
     fn correct_flash_key_shows_green_even_if_not_expected() {
         // MIDI 62 was played correctly; it is not the expected note — still green.
-        let color = piano_key_color(62, 60, Some((62, true)), BASE);
+        let color = piano_key_color(62, Some(60), Some((62, true)), BASE);
         assert_eq!(color, GREEN);
     }
 
     #[test]
     fn wrong_flash_key_shows_red_even_if_not_expected() {
-        let color = piano_key_color(62, 60, Some((62, false)), BASE);
+        let color = piano_key_color(62, Some(60), Some((62, false)), BASE);
         assert_eq!(color, RED);
     }
 
     #[test]
     fn green_takes_priority_over_gold_when_flash_is_on_expected_key() {
         // Correct flash on the expected key: green wins over gold.
-        let color = piano_key_color(60, 60, Some((60, true)), BASE);
+        let color = piano_key_color(60, Some(60), Some((60, true)), BASE);
         assert_eq!(color, GREEN, "green should take priority over gold");
     }
 
     #[test]
     fn red_takes_priority_over_gold_when_flash_is_on_expected_key() {
         // Wrong flash on the expected key: red wins over gold.
-        let color = piano_key_color(60, 60, Some((60, false)), BASE);
+        let color = piano_key_color(60, Some(60), Some((60, false)), BASE);
         assert_eq!(color, RED, "red should take priority over gold");
     }
 
     #[test]
     fn unrelated_key_with_flash_elsewhere_returns_base() {
         // MIDI 64 is neither expected (60) nor flashed (62): base color.
-        let color = piano_key_color(64, 60, Some((62, true)), BASE);
+        let color = piano_key_color(64, Some(60), Some((62, true)), BASE);
         assert_eq!(color, BASE);
     }
 
     #[test]
     fn no_flash_non_expected_key_always_base() {
         for midi in [21u8, 36, 48, 72, 84, 96, 108] {
-            let color = piano_key_color(midi, 60, None, BASE);
+            let color = piano_key_color(midi, Some(60), None, BASE);
             assert_eq!(color, BASE, "MIDI {midi} should be base with no flash");
         }
     }
