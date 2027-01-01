@@ -15,7 +15,7 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 - Played notes dim to grey; active note is gold; upcoming notes are medium grey
 
 ### Piano keyboard visualization
-- Full 88-key keyboard (A0–C8) at the bottom of the window, show/hide with **K**
+- Full 88-key keyboard (A0–C8) at the bottom of the window, show/hide with **k**
 - Gold key = currently expected note
 - Green flash (~500 ms) = correct answer
 - Red flash (~500 ms) = wrong answer
@@ -32,7 +32,7 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 
 ### Random trainer
 - Configurable note range to match non-full-sized keyboards
-- Set range interactively: press **R**, then play any two keys
+- Set range interactively: press **r**, then play any two keys
 - Leitner spaced-repetition scheduler: 5 box levels; weaker notes appear more often
 - Response latency tracking: fast answers (< 1500 ms) advance the note up a box; slow correct answers stay; wrong answers reset to box 0
 
@@ -42,7 +42,7 @@ A desktop app for learning to read sheet music with a MIDI keyboard. Notes are d
 - Time signature read from the file
 
 ### Bar-by-bar practice
-Press **P** to learn the loaded MIDI file in stages:
+Press **b** to learn the loaded MIDI file in stages:
 
 1. Every bar on its own
 2. Every pair of neighbouring bars (1–2, 2–3, …), then every group of three, and so on up to the whole piece
@@ -62,6 +62,15 @@ How it works:
 - The notes of a chord may be played in any order
 - **<** and **>** move one stage back or on; **<<** and **>>** change the number of bars, or the timed stage
 - Without a MIDI file, practice uses a new random piece of 4 bars, with a full tempo of 80 BPM
+
+### Without a MIDI keyboard
+Press **Space** to play the note shown on the staff, and **p** to go back:
+
+- Space stands for the right key, so your timing is what counts. It sets the tempo shown at the top right, and in the timed stages of [bar-by-bar practice](#bar-by-bar-practice) a tap too early or too late is a mistake, as on a MIDI keyboard. Press **>>** to jump to those stages
+- One press plays a whole chord
+- Space completes practice stages, but leaves the score and the spaced-repetition boxes alone, because it cannot tell whether you read the note correctly
+- Going back is never a mistake. In a timed stage it stops the beat until you play the next note, and you then have to play the stage once more without going back
+- In bar-by-bar practice, going back stops at the start of the stage
 
 ### General
 - The tempo you are playing at, in quarter notes per minute, is shown at the top right of the staff
@@ -84,10 +93,12 @@ It closes in an orderly way on SIGTERM (which `systemctl stop` sends), SIGINT (C
 
 | Key | Action |
 |-----|--------|
-| **R** | Set training range (random mode) |
+| **Space** | Play the current note or chord without a MIDI keyboard |
+| **p** | Go back one note or chord |
+| **r** | Set training range (random mode) |
 | **Ctrl+R** | Restart current song / session |
-| **K** | Toggle piano keyboard display |
-| **P** | Start / leave bar-by-bar practice |
+| **k** | Toggle piano keyboard display |
+| **b** | Start / leave bar-by-bar practice |
 | **Esc** | Cancel range-setting, leave practice, or exit the song |
 
 ## Requirements

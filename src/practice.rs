@@ -1,3 +1,4 @@
+use crate::song::previous_chord;
 use crate::staff::Note;
 use crate::state::PracticeState;
 use std::ops::Range;
@@ -113,6 +114,9 @@ pub struct Practice {
     timed_step: Option<usize>,
     /// The chord played last in this run and when its first note was played.
     last_played: Option<(Note, Instant)>,
+    /// Whether the player went back during this timed run.  The beat was broken,
+    /// so the run cannot complete the stage.
+    interrupted: bool,
 }
 
 impl Practice {
@@ -136,6 +140,7 @@ impl Practice {
             margins,
             timed_step: None,
             last_played: None,
+            interrupted: false,
         })
     }
 
@@ -195,10 +200,31 @@ impl Practice {
     pub fn restart_stage(&mut self) {
         self.pos = self.stage_notes().start;
         self.last_played = None;
+        self.interrupted = false;
+    }
+
+    /// Like [`crate::song::Song::go_back`], but not past the start of the stage.
+    /// In a timed stage the next note played starts the clock again.
+    pub fn go_back(&mut self, undo: bool) -> usize {
+        let from = self.pos + usize::from(undo);
+        if self.complete || from == self.stage_notes().start {
+            return 0;
+        }
+        let target = previous_chord(&self.notes, from);
+        let count = self.pos - target;
+        self.pos = target;
+        self.last_played = None;
+        self.interrupted = self.timed_step.is_some();
+        count
+    }
+
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupted
     }
 
     /// Moves past the current note, and on to the next stage after the last one.
-    /// Returns `true` when the stage changed or the whole practice was completed.
+    /// An interrupted run leads back to the start of the stage instead.
+    /// Returns `true` when a stage starts or the whole practice was completed.
     pub fn advance(&mut self) -> bool {
         if self.complete {
             return false;
@@ -207,7 +233,9 @@ impl Practice {
         if self.pos < self.stage_notes().end {
             return false;
         }
-        if self.has_next_stage() {
+        if self.interrupted {
+            self.restart_stage();
+        } else if self.has_next_stage() {
             self.next_stage();
         } else {
             self.complete = true;

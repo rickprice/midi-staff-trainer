@@ -22,6 +22,22 @@ fn quantize_beats(raw: f32) -> f32 {
 
 const LOOKAHEAD: usize = 16;
 
+/// How many notes back one can go in an endless random session.
+const HISTORY: usize = 64;
+
+/// Where going back from `pos` leads: to the start of the chord before, or of
+/// the current chord if part of it has been played.
+pub fn previous_chord(notes: &[Note], pos: usize) -> usize {
+    let chord_start = |i: usize| {
+        let onset = notes[i].onset;
+        notes[..i]
+            .iter()
+            .rposition(|n| n.onset != onset)
+            .map_or(0, |p| p + 1)
+    };
+    pos.checked_sub(1).map_or(0, chord_start)
+}
+
 /// Length and full-speed tempo of a random piece to practise.
 const RANDOM_PIECE_BARS: usize = 4;
 pub const RANDOM_PIECE_BPM: f32 = 80.0;
@@ -51,6 +67,8 @@ pub struct RandomSong {
     scheduler: Scheduler,
     /// Current note plus up to LOOKAHEAD upcoming notes.
     queue: VecDeque<Note>,
+    /// The last notes before the current one, for going back.  Not saved.
+    played: VecDeque<Note>,
     size: Option<usize>,
     pub index: usize,
     pub beats_per_measure: u8,
@@ -67,6 +85,7 @@ impl RandomSong {
             active_high: high,
             scheduler,
             queue,
+            played: VecDeque::new(),
             size,
             index: 0,
             beats_per_measure: 4,
@@ -117,13 +136,32 @@ impl RandomSong {
     }
 
     pub fn advance(&mut self) {
-        self.queue.pop_front();
+        if let Some(note) = self.queue.pop_front() {
+            self.played.push_back(note);
+            if self.played.len() > HISTORY {
+                self.played.pop_front();
+            }
+        }
         self.index += 1;
-        // Refill unless we have already selected `size` total notes.
+        // Refill unless we have already selected `size` total notes, or still
+        // have enough because the player went back.
         let total_selected = self.index + self.queue.len();
-        if self.size.is_none_or(|s| total_selected < s) {
+        if self.queue.len() < LOOKAHEAD && self.size.is_none_or(|s| total_selected < s) {
             self.queue.push_back(self.scheduler.pick_next());
         }
+    }
+
+    /// See [`Song::go_back`].
+    pub fn go_back(&mut self, undo: bool) -> usize {
+        if undo {
+            return 0;
+        }
+        let Some(note) = self.played.pop_back() else {
+            return 0;
+        };
+        self.queue.push_front(note);
+        self.index -= 1;
+        1
     }
 
     pub fn is_complete(&self) -> bool {
@@ -174,6 +212,7 @@ impl RandomSong {
 
     pub fn restart(&mut self) {
         self.index = 0;
+        self.played.clear();
         self.queue.clear();
         let fill = self.size.map_or(LOOKAHEAD, |s| s.min(LOOKAHEAD));
         for _ in 0..fill {
@@ -371,6 +410,13 @@ impl MidiFileSong {
         }
     }
 
+    /// See [`Song::go_back`].
+    pub fn go_back(&mut self, undo: bool) -> usize {
+        let from = self.index;
+        self.index = previous_chord(&self.notes, from + usize::from(undo));
+        from - self.index
+    }
+
     pub fn is_complete(&self) -> bool {
         self.index >= self.notes.len()
     }
@@ -408,6 +454,16 @@ impl Song {
         match self {
             Song::Random(r) => r.advance(),
             Song::MidiFile(f) => f.advance(),
+        }
+    }
+
+    /// Returns to the note or chord before.  With `undo`, the current note has
+    /// just been played, so it is the one to return to, or the start of its
+    /// chord.  Returns how many notes the position moved.
+    pub fn go_back(&mut self, undo: bool) -> usize {
+        match self {
+            Song::Random(r) => r.go_back(undo),
+            Song::MidiFile(f) => f.go_back(undo),
         }
     }
 
